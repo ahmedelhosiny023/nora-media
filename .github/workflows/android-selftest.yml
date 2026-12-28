@@ -1,0 +1,200 @@
+name: android-selftest
+
+# Proves the android_build tool on a real project, on the real runner image:
+# a minimal Compose app is written here, zipped, and built through the same
+# entrypoint a dispatched job uses. Manual only - it never runs on its own,
+# it needs no secret, and it publishes nothing.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: cache gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-selftest-gradle-v1
+
+      - name: write a minimal Compose app
+        run: |
+          set -euo pipefail
+          P=/tmp/project
+          mkdir -p "$P/app/src/main/java/com/example/minimal"
+
+          cat > "$P/settings.gradle.kts" <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "minimal"
+          include(":app")
+          EOF
+
+          cat > "$P/build.gradle.kts" <<'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+          }
+          EOF
+
+          cat > "$P/gradle.properties" <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat > "$P/app/build.gradle.kts" <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "com.example.minimal"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.example.minimal"
+                  minSdk = 24
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release { isMinifyEnabled = false }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions { jvmTarget = "17" }
+              buildFeatures { compose = true }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.activity:activity-compose:1.9.3")
+              implementation(platform("androidx.compose:compose-bom:2024.10.01"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.material3:material3")
+          }
+          EOF
+
+          cat > "$P/app/src/main/AndroidManifest.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Minimal"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > "$P/app/src/main/java/com/example/minimal/MainActivity.kt" <<'EOF'
+          package com.example.minimal
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Surface
+          import androidx.compose.material3.Text
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      MaterialTheme {
+                          Surface { Text("Nora build check") }
+                      }
+                  }
+              }
+          }
+          EOF
+
+          # A real project ships a wrapper; give this one the same, from the
+          # Gradle already on the image, so the tool takes the wrapper path.
+          # Generated in an empty folder: this Gradle is newer than the plugin
+          # version the app uses, and configuring the app with it would fail.
+          mkdir -p /tmp/wrap
+          (cd /tmp/wrap && gradle wrapper --gradle-version 8.9 --no-daemon -q)
+          cp /tmp/wrap/gradlew /tmp/wrap/gradlew.bat "$P"/
+          cp -r /tmp/wrap/gradle "$P"/
+          ls -l "$P"/gradlew "$P"/gradle/wrapper/
+
+      - name: prepare the job folder
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/job/inputs /tmp/job/out
+          (cd /tmp/project && zip -qr /tmp/job/inputs/project.zip .)
+          python3 - <<'EOF'
+          import json
+          json.dump({
+              "tool": "android_build",
+              "params": {},
+              "inputs": [{"name": "project.zip", "mime": "application/zip",
+                          "path": "/tmp/job/inputs/project.zip"}],
+          }, open("/tmp/job/manifest.json", "w"))
+          EOF
+          ls -l /tmp/job/inputs
+
+      - name: run the real tool
+        run: |
+          set -euo pipefail
+          python3 runner/media_job.py --local /tmp/job | tee /tmp/job/result.json
+
+      - name: what came out
+        run: |
+          set -euo pipefail
+          APK=$(ls /tmp/job/out/*.apk | head -1)
+          echo "apk: $APK"
+          ls -l "$APK"
+          python3 - "$APK" /tmp/job/result.json >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, sys, zipfile
+          apk, result_path = sys.argv[1], sys.argv[2]
+          size = len(open(apk, "rb").read())
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+          dex = [n for n in names if n.endswith(".dex")]
+          text = open(result_path).read()
+          try:
+              meta = json.loads(text[text.rfind("\n{"):])["meta"]
+          except Exception:
+              meta = {}
+          print("### android_build self test")
+          print()
+          print("| what | value |")
+          print("|---|---|")
+          print("| apk | `%s` |" % apk.split("/")[-1])
+          print("| size | %d bytes |" % size)
+          print("| zip entries | %d |" % len(names))
+          print("| AndroidManifest.xml inside | %s |" % ("AndroidManifest.xml" in names))
+          print("| classes.dex inside | %s |" % (", ".join(dex) or "none"))
+          print("| build seconds (tool) | %s |" % meta.get("build_seconds"))
+          print("| jdk used | %s |" % meta.get("jdk"))
+          print("| sdk | %s |" % meta.get("sdk"))
+          print("| apk path in project | %s |" % meta.get("apk_from"))
+          EOF
+          cat "$GITHUB_STEP_SUMMARY"
