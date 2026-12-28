@@ -209,6 +209,13 @@ jobs:
               if [ -z "$apk" ]; then
                 why=$(grep -m1 -E "^(TOOL ERROR|UNEXPECTED ERROR):" "/tmp/job-$m/result.log" 2>/dev/null | cut -c1-220 || true)
                 echo "| $m | - | - | - | no APK${why:+ — $why} |" >> "$GITHUB_STEP_SUMMARY"
+                if grep -q "BUILD LOG TAIL" "/tmp/job-$m/result.log" 2>/dev/null; then
+                  echo "" >> "$GITHUB_STEP_SUMMARY"
+                  echo "Gradle's own words for $m:" >> "$GITHUB_STEP_SUMMARY"
+                  echo '```' >> "$GITHUB_STEP_SUMMARY"
+                  sed -n '/BUILD LOG TAIL/,$p' "/tmp/job-$m/result.log" | head -30 >> "$GITHUB_STEP_SUMMARY"
+                  echo '```' >> "$GITHUB_STEP_SUMMARY"
+                fi
                 continue
               fi
               cert=""
