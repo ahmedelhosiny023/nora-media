@@ -48,11 +48,12 @@ jobs:
           sudo mkdir -p "$PREFIX"
           sudo chown "$USER" "$PREFIX"
           START=$(date +%s)
-          curl -fsSL https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/install.sh \
-            -o /tmp/install-ace.sh
+          curl -fsSL --retry 3 https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/install.sh \
+            -o /tmp/install-ace.sh || { echo "could not download the installer" | tee -a /tmp/ace-install.log; }
           echo "--- installer size: $(stat -c %s /tmp/install-ace.sh) bytes"
-          timeout 2400 sh /tmp/install-ace.sh --prefix "$PREFIX" > /tmp/ace-install.log 2>&1
-          RC=$?
+          # Never let a failure skip the log: -e would abort before the tail.
+          RC=0
+          timeout 2400 sh /tmp/install-ace.sh --prefix "$PREFIX" > /tmp/ace-install.log 2>&1 || RC=$?
           END=$(date +%s)
           echo "install_exit=$RC install_seconds=$((END - START))" | tee /tmp/ace-install-summary.txt
           tail -40 /tmp/ace-install.log || true
@@ -84,10 +85,10 @@ jobs:
             exit 0
           fi
           START=$(date +%s)
+          RC=0
           timeout 1800 "$ACEMUSIC" run "warm cinematic instrumental, slow strings and soft piano, no vocals" \
             --instrumental --duration "${{ inputs.seconds }}" --backend cpp \
-            -o /tmp/clip.flac > /tmp/ace-gen.log 2>&1
-          RC=$?
+            -o /tmp/clip.flac > /tmp/ace-gen.log 2>&1 || RC=$?
           END=$(date +%s)
           echo "gen_exit=$RC gen_seconds=$((END - START))" | tee /tmp/gen-summary.txt
           tail -30 /tmp/ace-gen.log || true
