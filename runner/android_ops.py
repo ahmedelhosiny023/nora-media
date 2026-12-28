@@ -21,6 +21,7 @@ import zipfile
 from pathlib import Path
 
 import params as P
+import toolchain
 from registry import ToolError, tool
 
 AGP_VERSION = "8.7.3"
@@ -115,16 +116,16 @@ include(":app")
 """
 
 
-def _root_build_kts():
-    return """plugins {
-    id("com.android.application") version "%s" apply false
-    id("org.jetbrains.kotlin.android") version "%s" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "%s" apply false
-}
-""" % (AGP_VERSION, KOTLIN_VERSION, KOTLIN_VERSION)
+def _root_build_kts(tc):
+    lines = ['plugins {', '    id("com.android.application") version "%s" apply false' % tc["agp"]]
+    if tc.get("kotlin_plugin", True):
+        lines.append('    id("org.jetbrains.kotlin.android") version "%s" apply false' % tc["kotlin"])
+        lines.append('    id("org.jetbrains.kotlin.plugin.compose") version "%s" apply false' % tc["kotlin"])
+    lines.append("}")
+    return "\n".join(lines) + "\n"
 
 
-def _app_build_kts(min_sdk, target_sdk, package, release):
+def _app_build_kts(min_sdk, target_sdk, package, release, tc):
     signing = ""
     build_type = """    buildTypes {
         release { isMinifyEnabled = false }
@@ -152,10 +153,12 @@ def _app_build_kts(min_sdk, target_sdk, package, release):
         }
     }
 """
+    plugins = ['    id("com.android.application")']
+    if tc.get("kotlin_plugin", True):
+        plugins.append('    id("org.jetbrains.kotlin.android")')
+        plugins.append('    id("org.jetbrains.kotlin.plugin.compose")')
     return """plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
+%s
 }
 
 android {
@@ -181,13 +184,14 @@ android {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.core:core-ktx:%s")
+    implementation("androidx.activity:activity-compose:%s")
     implementation(platform("androidx.compose:compose-bom:%s"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
 }
-""" % (package, target_sdk, signing, package, min_sdk, target_sdk, build_type, COMPOSE_BOM)
+""" % ("\n".join(plugins), package, target_sdk, signing, package, min_sdk, target_sdk, build_type,
+       tc["core_ktx"], tc["activity_compose"], tc["compose_bom"])
 
 
 def _manifest_xml(package, app_name, activity=".MainActivity"):
@@ -276,21 +280,21 @@ def _place_app(tree, main_dir, package):
             shutil.copy2(f, dest_dir / f.name)
 
 
-def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".MainActivity", release=False):
+def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".MainActivity", release=False, tc=None):
     root = work / "project"
     if root.exists():
         shutil.rmtree(root, ignore_errors=True)
     main_dir = root / "app" / "src" / "main"
     main_dir.mkdir(parents=True, exist_ok=True)
     (root / "settings.gradle.kts").write_text(_settings_kts(), "utf-8")
-    (root / "build.gradle.kts").write_text(_root_build_kts(), "utf-8")
+    (root / "build.gradle.kts").write_text(_root_build_kts(tc), "utf-8")
     props = ("org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\n"
              "android.useAndroidX=true\n"
              "kotlin.code.style=official\n")
     if release:
         props += "android.enableR8.fullMode=true\n"
     (root / "gradle.properties").write_text(props, "utf-8")
-    (root / "app" / "build.gradle.kts").write_text(_app_build_kts(min_sdk, target_sdk, package, release), "utf-8")
+    (root / "app" / "build.gradle.kts").write_text(_app_build_kts(min_sdk, target_sdk, package, release, tc), "utf-8")
     (root / "app" / "proguard-rules.pro").write_text("# No extra rules: Compose and AndroidX ship their own.\n", "utf-8")
     _place_app(tree, main_dir, package)
     if not (main_dir / "AndroidManifest.xml").exists():
@@ -365,7 +369,7 @@ def _gradle_home(version=GRADLE_VERSION):
     return str(binary)
 
 
-def _gradle_command(root):
+def _gradle_command(root, version=None):
     wrapper = root / "gradlew"
     if wrapper.exists():
         try:
@@ -373,7 +377,7 @@ def _gradle_command(root):
         except OSError:
             pass
         return [str(wrapper)], "wrapper"
-    return [_gradle_home()], "downloaded"
+    return [_gradle_home(version or GRADLE_VERSION)], "downloaded"
 
 
 TASK_FAILED = re.compile(r"^> Task (\S+) FAILED")
@@ -468,8 +472,6 @@ def android_build(p, inputs, outdir):
         raise ToolError("that zip has no .kt or .java files, so there is nothing to build")
     replaced = sorted({p.name for p in tree.rglob("*") if p.is_file() and p.name in TEMPLATE_OWNED})
     activity = _launcher_activity(sources)
-    root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release)
-    gradle, gradle_from = _gradle_command(root)
 
     env = dict(os.environ)
     env.update({
@@ -483,19 +485,39 @@ def android_build(p, inputs, outdir):
     if release:
         env["NORA_KEYSTORE"] = _ensure_keystore()
         env["NORA_KEYSTORE_PASS"] = KEYSTORE_PASS
-    cmd = gradle + [task, "--no-daemon", "--console=plain",
-                    "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8"]
-    started = time.time()
-    try:
-        r = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise ToolError("the build ran past nineteen minutes and was stopped")
-    except OSError as e:
-        raise ToolError("could not start Gradle: %s" % str(e)[:200])
-    took = int(time.time() - started)
-    log = (r.stdout or "") + "\n" + (r.stderr or "")
-    if r.returncode != 0:
-        raise ToolError(_failure_message(log, root))
+
+    # The newest stable versions first, then the set last known to work. An
+    # update that breaks the build falls back instead of failing the job, and
+    # the result says which set was used. A mistake in the app's own code stops
+    # here on the first try: retrying that with older tools would only waste a
+    # build and say the same thing.
+    attempts = []
+    chosen = None
+    for i, tc in enumerate(toolchain.candidates()):
+        root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc)
+        gradle, gradle_from = _gradle_command(root, tc["gradle"])
+        cmd = gradle + [task, "--no-daemon", "--console=plain",
+                        "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8"]
+        started = time.time()
+        try:
+            r = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise ToolError("the build ran past nineteen minutes and was stopped")
+        except OSError as e:
+            raise ToolError("could not start Gradle: %s" % str(e)[:200])
+        took = int(time.time() - started)
+        log = (r.stdout or "") + "\n" + (r.stderr or "")
+        if r.returncode == 0:
+            chosen = {"tc": tc, "seconds": took, "gradle_from": gradle_from,
+                      "source": "newest" if i == 0 else "known-good"}
+            break
+        message = _failure_message(log, root)
+        attempts.append({"toolchain": toolchain.describe(tc), "seconds": took, "error": message})
+        if _looks_like_app_code_error(log) or i + 1 >= len(toolchain.candidates()):
+            if len(attempts) > 1:
+                raise ToolError("%s (after a newer toolchain also failed: %s)"
+                                % (message, attempts[0]["error"]))
+            raise ToolError(message)
 
     apks = [a for a in root.glob("**/build/outputs/apk/**/*.apk") if a.is_file()]
     if not apks:
@@ -527,7 +549,10 @@ def android_build(p, inputs, outdir):
                      "signing": ("a key this runner generated for personal use, not a store key"
                                  if release else "debug key, installs on a phone"),
                      "scaffolded": True,
+                     "toolchain": toolchain.describe(chosen["tc"]),
+                     "toolchain_source": chosen["source"],
+                     "toolchain_attempts": attempts,
                      "template_replaced": replaced, "launcher_activity": activity,
-                     "gradle": gradle_from, "bytes": out.stat().st_size,
-                     "build_seconds": took, "dex_files": len(dexes),
+                     "gradle": chosen["gradle_from"], "bytes": out.stat().st_size,
+                     "build_seconds": chosen["seconds"], "dex_files": len(dexes),
                      "jdk": Path(java).name, "apk_from": str(apk.relative_to(root))}}
