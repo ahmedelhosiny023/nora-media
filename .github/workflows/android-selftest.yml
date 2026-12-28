@@ -291,9 +291,13 @@ jobs:
           for m in ("debug", "release"):
               if m not in runs:
                   continue
-              earlier = (runs[m][0].get("toolchain_attempts") or [])[:-1]
+              meta = runs[m][0]
+              atts = meta.get("toolchain_attempts") or []
+              # A build that succeeded still carries the attempts that failed
+              # before it; a build that failed already printed its last error.
+              earlier = atts if meta.get("toolchain_source") else atts[:-1]
               for a in earlier:
-                  print("**%s: an earlier toolchain failed in %s s: %s**" % (m, a.get("seconds"), a.get("error")))
+                  print("**%s: the newer toolchain failed in %s s: %s**" % (m, a.get("seconds"), a.get("error")))
           if "debug" in runs and "release" in runs:
               d_size = runs["debug"][1]
               r_size = runs["release"][1]
