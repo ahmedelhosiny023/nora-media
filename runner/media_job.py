@@ -154,6 +154,7 @@ def load_tools():
             REGISTRY.setdefault(_name, _needs_openpyxl(_name))
     import smooth_ops  # noqa: F401
     import upscale_ops  # noqa: F401
+    import video_motion  # noqa: F401
     import video_ops  # noqa: F401
     import web_ops  # noqa: F401
     return REGISTRY
