@@ -153,6 +153,7 @@ def load_tools():
         for _name in ("sheet_write", "sheet_edit", "sheet_read"):
             REGISTRY.setdefault(_name, _needs_openpyxl(_name))
     import smooth_ops  # noqa: F401
+    import tool_install_ops  # noqa: F401
     import upscale_ops  # noqa: F401
     import video_motion  # noqa: F401
     import video_ops  # noqa: F401
