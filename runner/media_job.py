@@ -129,6 +129,12 @@ class Client:
             return None
 
 
+def _needs_openpyxl(name):
+    def missing(params, inputs, outdir):
+        raise ToolError("%s needs openpyxl, and this job could not install it" % name)
+    return missing
+
+
 def load_tools():
     """Import the tool modules so they register themselves."""
     import android_ops  # noqa: F401
@@ -136,7 +142,16 @@ def load_tools():
     import asr_ops  # noqa: F401
     import doc_ops  # noqa: F401
     import image_ops  # noqa: F401
-    import sheet_ops  # noqa: F401
+    try:
+        import sheet_ops  # noqa: F401
+    except ModuleNotFoundError as e:
+        # openpyxl is installed only for the sheet tools, so every other tool's
+        # job has to keep working without it. If a sheet job is missing it, the
+        # three names still exist and say so in one sentence.
+        if (getattr(e, "name", "") or "") != "openpyxl":
+            raise
+        for _name in ("sheet_write", "sheet_edit", "sheet_read"):
+            REGISTRY.setdefault(_name, _needs_openpyxl(_name))
     import smooth_ops  # noqa: F401
     import upscale_ops  # noqa: F401
     import video_ops  # noqa: F401
