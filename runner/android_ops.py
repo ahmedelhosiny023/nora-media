@@ -720,6 +720,9 @@ def android_build(p, inputs, outdir):
                       "source": "newest" if i == 0 else "known-good"}
             break
         message = _failure_message(log, root)
+        # Gradle's own tail goes to the job log: the summary keeps the short
+        # sentence, but a failure nobody can diagnose is worse than a long log.
+        print("BUILD LOG TAIL (%s):\n%s" % (toolchain.describe(tc), "\n".join(log.splitlines()[-40:])), flush=True)
         attempts.append({"toolchain": toolchain.describe(tc), "seconds": took, "error": message})
         if _looks_like_app_code_error(log) or i + 1 >= last:
             raise ToolError(_attempts_message(attempts))
