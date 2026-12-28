@@ -34,6 +34,10 @@ case "$tool" in
     test -d /usr/local/lib/android/sdk || { echo "no Android SDK on this runner image" >&2; exit 1; }
     java -version
     ;;
+  android_screenshots)
+    test -d /usr/local/lib/android/sdk || { echo "no Android SDK on this runner image" >&2; exit 1; }
+    java -version
+    ;;
   word_to_pdf)
     sudo apt-get update -qq
     sudo apt-get install -y -qq --no-install-recommends libreoffice-writer fonts-dejavu-core

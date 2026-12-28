@@ -132,6 +132,7 @@ class Client:
 def load_tools():
     """Import the tool modules so they register themselves."""
     import android_ops  # noqa: F401
+    import android_ui_ops  # noqa: F401
     import asr_ops  # noqa: F401
     import doc_ops  # noqa: F401
     import image_ops  # noqa: F401
