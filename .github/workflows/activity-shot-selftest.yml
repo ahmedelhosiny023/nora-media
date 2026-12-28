@@ -1,0 +1,235 @@
+name: activity-shot-selftest
+
+# Proves android_screenshots on an activity-based app: two real apps are
+# written here, each draws its screen in an activity rather than in a
+# composable, and the tool renders both off-device through the same entrypoint
+# a dispatched job uses. Manual only, no secret, nothing of Ahmed's.
+#
+# The rendered PNGs are committed under proof/ so they can be looked at.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  shot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: cache gradle and the toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/nora-media
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: activity-shot-v1
+
+      - name: two real activity apps
+        run: |
+          set -euo pipefail
+
+          # A: classic activity, an XML layout inflated with setContentView
+          A=/tmp/views
+          mkdir -p "$A/app/src/main/java/com/example/viewsapp" "$A/app/src/main/res/layout" "$A/app/src/main/res/values"
+          cat > "$A/app/src/main/java/com/example/viewsapp/MainActivity.kt" <<'KT'
+          package com.example.viewsapp
+
+          import android.os.Bundle
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.TextView
+          import androidx.activity.ComponentActivity
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.screen)
+                  findViewById<TextView>(R.id.title).text = "Nora activity render"
+                  findViewById<TextView>(R.id.subtitle).text = "drawn from a real activity, off-device"
+                  findViewById<EditText>(R.id.field).setText("اكتب رسالة")
+                  findViewById<Button>(R.id.go).text = "Send"
+              }
+          }
+          KT
+          cat > "$A/app/src/main/res/values/strings.xml" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">ViewsApp</string>
+          </resources>
+          XML
+          cat > "$A/app/src/main/res/layout/screen.xml" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:background="#FF101820"
+              android:padding="24dp">
+
+              <TextView
+                  android:id="@+id/title"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:textSize="26sp"
+                  android:textColor="#FFE8C070"
+                  android:text="Title" />
+
+              <TextView
+                  android:id="@+id/subtitle"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="8dp"
+                  android:textSize="15sp"
+                  android:textColor="#FF9FB4C0"
+                  android:text="Subtitle" />
+
+              <EditText
+                  android:id="@+id/field"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="28dp"
+                  android:hint="Message"
+                  android:textColor="#FFFFFFFF" />
+
+              <Button
+                  android:id="@+id/go"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="16dp"
+                  android:text="Go" />
+          </LinearLayout>
+          XML
+          ( cd /tmp/views && zip -qr /tmp/views.zip app )
+
+          # B: an activity whose screen is Compose, the shape his app has
+          B=/tmp/compose
+          mkdir -p "$B/app/src/main/java/com/example/composeapp"
+          cat > "$B/app/src/main/java/com/example/composeapp/MainActivity.kt" <<'KT'
+          package com.example.composeapp
+
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.material3.Button
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Text
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.unit.dp
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      MaterialTheme {
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .background(Color(0xFF101820))
+                                  .padding(24.dp)
+                          ) {
+                              Text("Nora compose activity", color = Color(0xFFE8C070))
+                              Text("drawn from a real activity, off-device", color = Color(0xFF9FB4C0))
+                              Button(onClick = {}) { Text("Send") }
+                          }
+                      }
+                  }
+              }
+          }
+          KT
+          ( cd /tmp/compose && zip -qr /tmp/compose.zip app )
+
+          ls -l /tmp/views.zip /tmp/compose.zip
+
+      - name: render both through the tool
+        run: |
+          set -uo pipefail
+          shoot() {
+            name=$1; zip=$2; pkg=$3
+            D=/tmp/job-$name
+            rm -rf "$D"; mkdir -p "$D/inputs" "$D/out"
+            cp "$zip" "$D/inputs/app.zip"
+            python3 - "$D" "$pkg" <<'EOF'
+          import json, sys
+          d, pkg = sys.argv[1], sys.argv[2]
+          json.dump({"tool": "android_screenshots",
+                     "params": {"package": pkg, "app_name": "Sample"},
+                     "inputs": [{"name": "app.zip", "mime": "application/zip"}]},
+                    open(d + "/manifest.json", "w"))
+          EOF
+            echo "===== $name"
+            python3 runner/media_job.py --local "$D" > "$D/result.json" 2> "$D/result.err"
+            echo "exit=$?"
+            tail -5 "$D/result.err" || true
+            cat "$D/result.json" || true
+            ls -l "$D/out" || true
+          }
+          shoot views /tmp/views.zip com.example.viewsapp
+          shoot compose /tmp/compose.zip com.example.composeapp
+          true
+
+      - name: what the pixels are
+        run: |
+          set -uo pipefail
+          mkdir -p proof
+          {
+            echo "### activity render"
+            echo
+            echo "| app | bytes | size | distinct colours | brightness |"
+            echo "|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for n in views compose; do
+            F=$(ls /tmp/job-$n/out/*.png 2>/dev/null | head -1)
+            if [ -z "$F" ]; then
+              echo "| $n | no image | - | - | - |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            cp "$F" "proof/activity-$n.png"
+            read -r W H <<<"$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$F" | tr ',' ' ')"
+            read -r UNIQ AVG <<<"$(python3 - "$F" <<'PY'
+          import subprocess, sys
+          raw = subprocess.run(["ffmpeg","-v","error","-i",sys.argv[1],"-vf","scale=120:-1,format=rgb24","-f","rawvideo","-"],
+                               capture_output=True).stdout
+          px = [raw[i:i+3] for i in range(0, len(raw), 3)]
+          print(len(set(px)), round(sum(sum(p)/3 for p in px)/max(len(px),1), 1))
+          PY
+            )"
+            echo "| $n | $(stat -c %s "$F") | ${W}x${H} | $UNIQ | $AVG |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          cat "$GITHUB_STEP_SUMMARY"
+
+      - name: keep the pictures
+        run: |
+          set -euo pipefail
+          git config user.name "nora-selftest"
+          git config user.email "nora-selftest@users.noreply.github.com"
+          git add proof
+          if git diff --cached --quiet; then
+            echo "nothing new to keep"
+          else
+            git commit -m "activity render: proof pictures from the selftest run"
+            git push
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: activity-screens
+          path: proof/*.png
