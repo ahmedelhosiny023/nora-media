@@ -207,7 +207,8 @@ jobs:
             for m in u1 u2 u3; do
               apk=$(ls /tmp/job-$m/out/*.apk 2>/dev/null | head -1 || true)
               if [ -z "$apk" ]; then
-                echo "| $m | - | - | - | no APK |" >> "$GITHUB_STEP_SUMMARY"
+                why=$(grep -m1 -E "^(TOOL ERROR|UNEXPECTED ERROR):" "/tmp/job-$m/result.log" 2>/dev/null | cut -c1-220 || true)
+                echo "| $m | - | - | - | no APK${why:+ — $why} |" >> "$GITHUB_STEP_SUMMARY"
                 continue
               fi
               cert=""
