@@ -266,6 +266,18 @@ jobs:
                   else:
                       cells.append(str(meta.get("signing")))
               print("| %s | %s | %s |" % (label, cells[0], cells[1]))
+          errors = []
+          for m in ("debug", "release"):
+              d = os.path.join(base, "job-" + m)
+              if os.path.isdir(d):
+                  log = open(os.path.join(d, "result.log")).read()
+                  for line in log.splitlines():
+                      if line.startswith("TOOL ERROR:"):
+                          errors.append("%s: %s" % (m, line[len("TOOL ERROR:"):].strip()))
+          if errors:
+              print()
+              for e in errors:
+                  print("**%s**" % e)
           if "debug" in runs and "release" in runs:
               d_size = runs["debug"][1]
               r_size = runs["release"][1]
