@@ -67,6 +67,13 @@ case "$tool" in
     fi
     "$HF/node_modules/.bin/hyperframes" browser ensure
     ;;
+  tool_install)
+    # git, a virtualenv and a network namespace to run the sample in. All three
+    # are on the image already; installing nothing is the correct answer here.
+    git --version
+    python3 -m venv --help >/dev/null
+    unshare --version
+    ;;
   sheet_write|sheet_edit|sheet_read)
     # openpyxl is pure Python and small; no LibreOffice needed for .xlsx itself.
     $PIP openpyxl==3.1.5
