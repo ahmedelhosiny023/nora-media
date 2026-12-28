@@ -38,8 +38,10 @@ jobs:
       - name: cache models
         uses: actions/cache@v4
         with:
-          path: ~/.cache/nora-media
-          key: nora-media-models-v1
+          path: |
+            ~/.cache/nora-media
+            ~/.cache/hyperframes
+          key: nora-media-models-v2
 
       - name: cache gradle
         uses: actions/cache@v4
