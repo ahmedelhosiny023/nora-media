@@ -3,20 +3,24 @@ name: android-selftest
 # Proves android_build on the real runner image. The app's source and resources
 # are written here with no build files and no manifest, zipped, and built
 # through the same entrypoint a dispatched job uses, so the scaffold path is
-# what gets tested. mode=broken builds a source with a deliberate mistake, to
-# show the error text the app would show him. Manual only, no secret, publishes
-# nothing.
+# what gets tested. Manual only, no secret, publishes nothing.
+#
+# modes: good = debug APK; release = R8 + shrinking, signed with a personal-use
+# key; compare = both, so the size difference is measured in one run;
+# broken = a deliberate compile error, to show the text the app would show him.
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: good builds a working app, broken proves the error text
+        description: good, release, compare or broken
         required: false
         default: good
         type: choice
         options:
           - good
+          - release
+          - compare
           - broken
 
 jobs:
@@ -26,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: cache gradle and its dependencies
+      - name: cache gradle, its dependencies and the signing key
         uses: actions/cache@v4
         with:
           path: |
@@ -92,79 +96,42 @@ jobs:
           # No build files, no wrapper, no manifest: that is the point.
           find "$A" -type f | sort
 
-      - name: prepare the job folder
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/job/inputs /tmp/job/out
-          (cd /tmp/app && zip -qr /tmp/job/inputs/app.zip .)
-          python3 - <<'EOF'
-          import json
-          json.dump({
-              "tool": "android_build",
-              "params": {
-                  "package": "com.example.minimal",
-                  "app_name": "Minimal",
-                  "min_sdk": 24,
-                  "target_sdk": 35,
-              },
-              "inputs": [{"name": "app.zip", "mime": "application/zip",
-                          "path": "/tmp/job/inputs/app.zip"}],
-          }, open("/tmp/job/manifest.json", "w"))
-          EOF
-          cat /tmp/job/manifest.json
-
-      - name: run the real tool
+      - name: build
         run: |
           set -uo pipefail
-          python3 runner/media_job.py --local /tmp/job | tee /tmp/job/result.log
-          echo "exit_code=${PIPESTATUS[0]}" > /tmp/job/status.txt
-          cat /tmp/job/status.txt
+          MODE="${{ inputs.mode }}"
+          case "$MODE" in
+            compare) RUNS="debug release" ;;
+            release) RUNS="release" ;;
+            *) RUNS="debug" ;;
+          esac
+          for m in $RUNS; do
+            D=/tmp/job-$m
+            rm -rf "$D"; mkdir -p "$D/inputs" "$D/out"
+            (cd /tmp/app && zip -qr "$D/inputs/app.zip" .)
+            python3 - "$D" "$m" <<'EOF'
+          import json, sys
+          d, mode = sys.argv[1], sys.argv[2]
+          json.dump({
+              "tool": "android_build",
+              "params": {"package": "com.example.minimal", "app_name": "Minimal",
+                         "min_sdk": 24, "target_sdk": 35, "mode": mode},
+              "inputs": [{"name": "app.zip", "mime": "application/zip",
+                          "path": d + "/inputs/app.zip"}],
+          }, open(d + "/manifest.json", "w"))
+          EOF
+            echo "== building $m"
+            python3 runner/media_job.py --local "$D" | tee "$D/result.log"
+            echo "exit=$?" > "$D/status.txt"
+          done
+          true
 
       - name: what came out
         run: |
           set -uo pipefail
           MODE="${{ inputs.mode }}"
-          if [ "$MODE" = "good" ]; then
-            APK=$(ls /tmp/job/out/*.apk | head -1)
-            echo "apk: $APK"
-            ls -l "$APK"
-            python3 - "$APK" /tmp/job/result.log >> "$GITHUB_STEP_SUMMARY" <<'EOF'
-          import json, sys, zipfile
-          apk, log_path = sys.argv[1], sys.argv[2]
-          size = len(open(apk, "rb").read())
-          with zipfile.ZipFile(apk) as z:
-              names = z.namelist()
-          dex = [n for n in names if n.endswith(".dex")]
-          text = open(log_path).read()
-          meta = {}
-          for i in range(len(text) - 1, -1, -1):
-              if text[i] != "{":
-                  continue
-              try:
-                  meta = json.loads(text[i:]).get("meta") or {}
-                  break
-              except Exception:
-                  continue
-          print("### android_build self test: good build")
-          print()
-          print("| what | value |")
-          print("|---|---|")
-          print("| apk | `%s` |" % apk.split("/")[-1])
-          print("| size | %d bytes |" % size)
-          print("| zip entries | %d |" % len(names))
-          print("| AndroidManifest.xml inside | %s |" % ("AndroidManifest.xml" in names))
-          print("| classes.dex inside | %s |" % (", ".join(dex) or "none"))
-          print("| scaffolded | %s |" % meta.get("scaffolded"))
-          print("| template replaced | %s |" % (meta.get("template_replaced"),))
-          print("| launcher activity | %s |" % meta.get("launcher_activity"))
-          print("| gradle | %s |" % meta.get("gradle"))
-          print("| build seconds | %s |" % meta.get("build_seconds"))
-          print("| jdk | %s |" % meta.get("jdk"))
-          print("| apk path | %s |" % meta.get("apk_from"))
-          EOF
-            cat "$GITHUB_STEP_SUMMARY"
-          else
-            ERROR=$(grep -m1 "^TOOL ERROR:" /tmp/job/result.log || true)
+          if [ "$MODE" = "broken" ]; then
+            ERROR=$(grep -m1 "^TOOL ERROR:" /tmp/job-debug/result.log || true)
             {
               echo "### android_build self test: broken build"
               echo
@@ -173,14 +140,73 @@ jobs:
               echo '```'
               echo "${ERROR#TOOL ERROR: }"
               echo '```'
-              echo
-              echo "- exit code: $(cat /tmp/job/status.txt)"
-              echo "- names the failing task: $(echo "$ERROR" | grep -c compileDebugKotlin)"
-              echo "- carries the compiler's line: $(echo "$ERROR" | grep -c 'Unresolved reference: Greeting')"
             } >> "$GITHUB_STEP_SUMMARY"
             cat "$GITHUB_STEP_SUMMARY"
             if ! echo "$ERROR" | grep -q "Unresolved reference: Greeting"; then
               echo "the error text did not carry the compiler's words" >&2
               exit 1
             fi
+            exit 0
           fi
+
+          python3 - /tmp "$MODE" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, os, sys, zipfile
+          base, mode = sys.argv[1], sys.argv[2]
+
+          def read(d):
+              log = open(os.path.join(d, "result.log")).read()
+              meta = {}
+              for i in range(len(log) - 1, -1, -1):
+                  if log[i] != "{":
+                      continue
+                  try:
+                      meta = json.loads(log[i:]).get("meta") or {}
+                      break
+                  except Exception:
+                      continue
+              apks = [f for f in os.listdir(os.path.join(d, "out")) if f.endswith(".apk")]
+              path = os.path.join(d, "out", apks[0]) if apks else None
+              size = os.path.getsize(path) if path else 0
+              names = zipfile.ZipFile(path).namelist() if path else []
+              return meta, size, names
+
+          print("### android_build self test: %s" % mode)
+          print()
+          print("| what | debug | release |")
+          print("|---|---|---|")
+          runs = {}
+          for m in ("debug", "release"):
+              d = os.path.join(base, "job-" + m)
+              if os.path.isdir(d):
+                  runs[m] = read(d)
+          for label, key in (("apk bytes", "size"), ("zip entries", "entries"),
+                             ("classes.dex files", "dex"), ("build seconds", "seconds"),
+                             ("minified", "minified"), ("signing", "signing")):
+              cells = []
+              for m in ("debug", "release"):
+                  if m not in runs:
+                      cells.append("")
+                      continue
+                  meta, size, names = runs[m]
+                  if key == "size":
+                      cells.append(str(size))
+                  elif key == "entries":
+                      cells.append(str(len(names)))
+                  elif key == "dex":
+                      cells.append(str(len([n for n in names if n.endswith(".dex")])))
+                  elif key == "seconds":
+                      cells.append(str(meta.get("build_seconds")))
+                  elif key == "minified":
+                      cells.append(str(meta.get("minified")))
+                  else:
+                      cells.append(str(meta.get("signing")))
+              print("| %s | %s | %s |" % (label, cells[0], cells[1]))
+          if "debug" in runs and "release" in runs:
+              d_size = runs["debug"][1]
+              r_size = runs["release"][1]
+              saved = d_size - r_size
+              pct = (saved * 100.0 / d_size) if d_size else 0
+              print()
+              print("release saves %d bytes of %d: %.1f%% smaller" % (saved, d_size, pct))
+          EOF
+          cat "$GITHUB_STEP_SUMMARY"
