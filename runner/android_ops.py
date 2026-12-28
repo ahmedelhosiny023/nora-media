@@ -335,7 +335,7 @@ def _ensure_keystore():
     return str(path)
 
 
-def _gradle_home():
+def _gradle_home(version=GRADLE_VERSION):
     """A pinned Gradle, downloaded once and cached between runs.
 
     The image's own Gradle is newer than the Android plugin this scaffold pins,
@@ -343,13 +343,14 @@ def _gradle_home():
     version the plugin accepts. The cache lives where the workflow's model cache
     already looks, so the second run does not download it again.
     """
-    binary = GRADLE_CACHE / ("gradle-%s" % GRADLE_VERSION) / "bin" / "gradle"
+    binary = GRADLE_CACHE / ("gradle-%s" % version) / "bin" / "gradle"
     if binary.exists():
         return str(binary)
     GRADLE_CACHE.mkdir(parents=True, exist_ok=True)
-    archive = GRADLE_CACHE / ("gradle-%s-bin.zip" % GRADLE_VERSION)
+    archive = GRADLE_CACHE / ("gradle-%s-bin.zip" % version)
     try:
-        with urllib.request.urlopen(GRADLE_URL, timeout=300) as r, open(archive, "wb") as f:
+        url = GRADLE_URL if version == GRADLE_VERSION else "https://services.gradle.org/distributions/gradle-%s-bin.zip" % version
+        with urllib.request.urlopen(url, timeout=300) as r, open(archive, "wb") as f:
             shutil.copyfileobj(r, f)
         with zipfile.ZipFile(archive) as z:
             z.extractall(GRADLE_CACHE)
