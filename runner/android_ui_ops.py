@@ -1,10 +1,16 @@
-"""Android screenshots: draw the app's Compose screen off-device and return PNGs.
+"""Android screenshots: draw the app's screen off-device and return PNGs.
 
-Paparazzi renders Compose through layoutlib on the JVM, so a screenshot costs
-seconds instead of an emulator boot. What it draws is the layout as the app
-lays it out; device-only things - the system status bar, real device fonts,
-animations, anything that needs a running phone - are not in the picture, and
-the result says so.
+Two kinds of app, two ways of drawing, both on the JVM so a screenshot costs
+seconds instead of an emulator boot:
+
+  composable  Paparazzi renders the composable through layoutlib.
+  activity    The activity is launched with Robolectric in its native graphics
+              mode, which draws with the same layoutlib-backed renderer, and
+              the window's view tree is drawn onto a bitmap and written as PNG.
+
+What either draws is the layout the app lays out; device-only things - the
+system status bar, real device fonts, animations, anything that needs a
+running phone - are not in the picture, and the result says so.
 
 The build for a screenshot job is pinned to the Android plugin and Gradle
 versions Paparazzi supports, which are older than the ones a plain build uses.
@@ -21,6 +27,9 @@ from registry import ToolError, tool
 import android_ops as A
 
 PAPARAZZI = "1.3.5"
+ROBOLECTRIC = "4.14.1"
+ANDROIDX_TEST_CORE = "1.6.1"
+ANDROIDX_TEST_EXT = "1.2.1"
 SCREENSHOT_AGP = "8.5.2"
 SCREENSHOT_KOTLIN = "2.0.21"
 SCREENSHOT_GRADLE = "8.7"
@@ -29,22 +38,44 @@ MAX_SHOTS = 4
 COMPOSABLE_RE = re.compile(r"@Composable\s+(?:private\s+|internal\s+)?fun\s+(\w+)\s*\(\s*\)")
 
 
-def _screenshot_app_build(package, min_sdk, target_sdk, composable):
-    return """plugins {
+def _screenshot_app_build(package, min_sdk, target_sdk, composable, mode="composable"):
+    extra_plugin = '    id("app.cash.paparazzi")\n' if mode == "composable" else ""
+    if mode == "composable":
+        test_block = ""
+        test_deps = ""
+    else:
+        # A unit test that launches an activity needs the app's resources and
+        # manifest, so the binary-resource flag has to be on.
+        test_block = """
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            isReturnDefaultValues = true
+        }
+    }
+"""
+        test_deps = """
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:%s")
+    testImplementation("androidx.test:core:%s")
+    testImplementation("androidx.test.ext:junit:%s")
+""" % (ROBOLECTRIC, ANDROIDX_TEST_CORE, ANDROIDX_TEST_EXT)
+    plugins_block = """plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
-    id("app.cash.paparazzi")
-}
+""" + extra_plugin + """}
 
+"""
+    body = """
 android {
-    namespace = "%s"
-    compileSdk = %d
+    namespace = "%(package)s"
+    compileSdk = %(compile_sdk)d
 
     defaultConfig {
-        applicationId = "%s"
-        minSdk = %d
-        targetSdk = %d
+        applicationId = "%(package)s"
+        minSdk = %(min_sdk)d
+        targetSdk = %(target_sdk)d
         versionCode = 1
         versionName = "1.0"
     }
@@ -60,26 +91,30 @@ android {
 
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
-}
+%(test_block)s}
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-compose:1.9.3")
-    implementation(platform("androidx.compose:compose-bom:%s"))
+    implementation(platform("androidx.compose:compose-bom:%(bom)s"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
-}
-""" % (package, target_sdk, package, min_sdk, target_sdk, A.COMPOSE_BOM)
+%(test_deps)s}
+""" % {"package": package, "compile_sdk": target_sdk, "min_sdk": min_sdk,
+       "target_sdk": target_sdk, "test_block": test_block, "bom": A.COMPOSE_BOM,
+       "test_deps": test_deps}
+    return plugins_block + body
 
 
-def _screenshot_root_build():
+def _screenshot_root_build(mode="composable"):
+    paparazzi = ('    id("app.cash.paparazzi") version "%s" apply false\n' % PAPARAZZI
+                 if mode == "composable" else "")
     return """plugins {
     id("com.android.application") version "%s" apply false
     id("org.jetbrains.kotlin.android") version "%s" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "%s" apply false
-    id("app.cash.paparazzi") version "%s" apply false
-}
-""" % (SCREENSHOT_AGP, SCREENSHOT_KOTLIN, SCREENSHOT_KOTLIN, PAPARAZZI)
+%s}
+""" % (SCREENSHOT_AGP, SCREENSHOT_KOTLIN, SCREENSHOT_KOTLIN, paparazzi)
 
 
 def _screenshot_test(package, composable):
@@ -100,6 +135,71 @@ class NoraScreenshotTest {
     }
 }
 """ % (package, composable)
+
+
+ACTIVITY_SCREEN_TEST = '''package %s
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.test.core.app.ActivityScenario
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowLooper
+import java.io.File
+import java.io.FileOutputStream
+
+// Draws the app's real activity, off a real device. Robolectric runs the
+// activity lifecycle and, in its native graphics mode, paints with the same
+// layoutlib renderer Paparazzi uses, so the pixels are the screen the app
+// lays out rather than a placeholder.
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [%d], qualifiers = "w%ddp-h%ddp-xhdpi")
+class NoraActivityScreenshotTest {
+    @Test
+    fun screen() {
+        ActivityScenario.launch(%s::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                ShadowLooper.shadowMainLooper().idle()
+                val view: View = activity.window.decorView
+                if (view.width <= 0 || view.height <= 0) {
+                    val w = (%d * activity.resources.displayMetrics.density).toInt()
+                    val h = (%d * activity.resources.displayMetrics.density).toInt()
+                    view.measure(
+                        View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+                    view.layout(0, 0, w, h)
+                }
+                val bitmap = Bitmap.createBitmap(
+                    maxOf(view.width, 1), maxOf(view.height, 1), Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(bitmap))
+                val dir = File("build/nora-shots")
+                dir.mkdirs()
+                FileOutputStream(File(dir, "screen-1.png")).use {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+        }
+    }
+}
+'''
+
+SCREEN_W_DP = 393
+SCREEN_H_DP = 851
+SCREEN_SDK = 34
+
+
+def _activity_class_name(package, activity):
+    """The launcher activity as a fully qualified class name."""
+    if activity.startswith("."):
+        return package + activity
+    if "." in activity:
+        return activity
+    return package + "." + activity
 
 
 ACTIVITY_CLASS = re.compile(r"class\s+\w+\s*:\s*(?:ComponentActivity|AppCompatActivity|Activity)\b")
@@ -173,34 +273,43 @@ def android_screenshots(p, inputs, outdir):
     if not sources:
         raise ToolError("that zip has no .kt files, so there is nothing to draw")
     composable = _find_composable(sources, wanted)
-    if not composable:
-        # Two different situations, two different sentences: the app shows this
-        # text to him, so it has to say what actually happened.
-        if A._launcher_activity(sources) != ".MainActivity" or _has_activity(sources):
-            raise ToolError("this app draws its screen in an activity rather than a composable, "
-                            "and this tool can only draw composables for now")
-        raise ToolError("no composable that takes no arguments was found in this app; "
-                        "name one with the composable parameter")
-
     activity = A._launcher_activity(sources)
+    mode = "composable"
+    activity_class = ""
+    if not composable:
+        # An app that draws in an activity is drawn by launching that activity
+        # under Robolectric instead of rendering a composable through Paparazzi.
+        if activity != ".MainActivity" or _has_activity(sources):
+            mode = "activity"
+            activity_class = _activity_class_name(package, activity)
+        else:
+            raise ToolError("no composable that takes no arguments was found in this app; "
+                            "name one with the composable parameter")
     root = work / "project"
     main_dir = root / "app" / "src" / "main"
     main_dir.mkdir(parents=True, exist_ok=True)
     (root / "settings.gradle.kts").write_text(A._settings_kts(), "utf-8")
-    (root / "build.gradle.kts").write_text(_screenshot_root_build(), "utf-8")
+    (root / "build.gradle.kts").write_text(_screenshot_root_build(mode), "utf-8")
     (root / "gradle.properties").write_text(
         "org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\n"
         "android.useAndroidX=true\n"
         "kotlin.code.style=official\n", "utf-8")
     (root / "app" / "build.gradle.kts").write_text(
-        _screenshot_app_build(package, min_sdk, target_sdk, composable), "utf-8")
+        _screenshot_app_build(package, min_sdk, target_sdk, composable, mode), "utf-8")
     A._place_app(tree, main_dir, package)
     if not (main_dir / "AndroidManifest.xml").exists():
         (main_dir / "AndroidManifest.xml").write_text(A._manifest_xml(package, app_name, activity), "utf-8")
 
     test_dir = root / "app" / "src" / "test" / "java" / Path(*package.split("."))
     test_dir.mkdir(parents=True, exist_ok=True)
-    (test_dir / "NoraScreenshotTest.kt").write_text(_screenshot_test(package, composable), "utf-8")
+    if mode == "composable":
+        (test_dir / "NoraScreenshotTest.kt").write_text(_screenshot_test(package, composable), "utf-8")
+        task = ["recordPaparazziDebug"]
+    else:
+        (test_dir / "NoraActivityScreenshotTest.kt").write_text(
+            ACTIVITY_SCREEN_TEST % (package, SCREEN_SDK, SCREEN_W_DP, SCREEN_H_DP, activity_class,
+                                    SCREEN_W_DP, SCREEN_H_DP), "utf-8")
+        task = ["testDebugUnitTest", "--tests", "*NoraActivityScreenshotTest*"]
 
     gradle = A._gradle_home(SCREENSHOT_GRADLE)
     env = dict(A.os.environ)
@@ -212,7 +321,7 @@ def android_screenshots(p, inputs, outdir):
         "ANDROID_USER_HOME": str(android_user_home),
         "TERM": "dumb",
     })
-    cmd = [gradle, "recordPaparazziDebug", "--no-daemon", "--console=plain",
+    cmd = [gradle] + task + ["--no-daemon", "--console=plain",
            "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8"]
     started = time.time()
     try:
@@ -224,7 +333,10 @@ def android_screenshots(p, inputs, outdir):
     if r.returncode != 0:
         raise ToolError(A._failure_message(log, root))
 
-    shots = sorted(root.glob("**/snapshots/images/*.png")) or sorted(root.glob("**/*.png"))
+    if mode == "composable":
+        shots = sorted(root.glob("**/snapshots/images/*.png")) or sorted(root.glob("**/*.png"))
+    else:
+        shots = sorted(root.glob("**/nora-shots/*.png"))
     if not shots:
         raise ToolError("the render finished but wrote no image")
     outputs = []
@@ -233,7 +345,8 @@ def android_screenshots(p, inputs, outdir):
         shutil.copyfile(shot, out)
         outputs.append({"path": out, "name": out.name, "mime": "image/png"})
     return {"outputs": outputs,
-            "meta": {"composable": composable, "screens": len(outputs),
+            "meta": {"composable": composable or None, "activity": activity_class or None,
+                     "mode": mode, "screens": len(outputs),
                      "build_seconds": took, "device": "Pixel 5, 393x851 dp",
                      "note": ("drawn off-device with layoutlib: the layout the app lays out, "
                               "without a device. Device-only things - the system status bar, "
