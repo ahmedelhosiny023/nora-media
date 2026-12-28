@@ -136,6 +136,7 @@ def load_tools():
     import asr_ops  # noqa: F401
     import doc_ops  # noqa: F401
     import image_ops  # noqa: F401
+    import sheet_ops  # noqa: F401
     import smooth_ops  # noqa: F401
     import upscale_ops  # noqa: F401
     import video_ops  # noqa: F401
