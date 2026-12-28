@@ -18,6 +18,12 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: fonts
+        run: |
+          mkdir -p ~/.fonts
+          cp fonts/*.ttf ~/.fonts/
+          fc-cache -f
+
       - name: fixtures
         run: |
           set -uo pipefail
@@ -55,6 +61,7 @@ jobs:
                     open(d + "/manifest.json", "w"))
           EOF
             echo "== $name"
+            bash runner/install.sh "$name" > "$D/install.log" 2>&1 || tail -3 "$D/install.log"
             python3 runner/media_job.py --local "$D" > "$D/result.log" 2>&1 || true
             tail -3 "$D/result.log"
             ls -l "$D/out" || true
