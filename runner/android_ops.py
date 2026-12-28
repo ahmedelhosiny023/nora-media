@@ -410,8 +410,10 @@ def _looks_like_app_code_error(log):
 
 def _required_compile_sdk(log):
     """The compileSdk the downloaded libraries insist on, when they say so."""
-    found = [int(m) for m in re.findall(r"compile against version (\d+) or later", log)]
+    found = [int(m) for m in re.findall(r"compile against version (\d+)", log)]
     found += [int(m) for m in re.findall(r"compileSdkVersion = (\d+)", log)]
+    found += [int(m) for m in re.findall(r"minCompileSdk[^0-9]{0,12}(\d+)", log)]
+    found += [int(m) for m in re.findall(r"requires (?:a )?compileSdk[^0-9]{0,12}(\d+)", log, re.I)]
     return max(found) if found else None
 
 
@@ -456,6 +458,9 @@ def _failure_message(log, root=None, limit=500):
         msg = msg.replace(str(root) + "/", "")
     msg = re.sub(r"app/src/main/(?:java|kotlin)/\S*/", "", msg)
     msg = re.sub(r"\s+", " ", msg)
+    # The app gets the short version; the job log keeps everything, because the
+    # only place a toolchain failure can be diagnosed from is that log.
+    print("FULL ERROR: " + msg, flush=True)
     if len(msg) > limit:
         msg = msg[:limit].rsplit(" ", 1)[0] + "..."
     return msg
@@ -558,21 +563,24 @@ def android_build(p, inputs, outdir):
         except OSError as e:
             raise ToolError("could not start Gradle: %s" % str(e)[:200])
         log = (r.stdout or "") + "\n" + (r.stderr or "")
-        if r.returncode != 0:
-            # A library can demand a newer compileSdk than the app targets. That
-            # is a one-line fix, so do it and build again rather than fall back
-            # to older tools for a reason that has nothing to do with the app.
+        # A library can demand a newer compileSdk than the app targets. That is
+        # a one-line fix, so do it and build again rather than fall back to
+        # older tools for a reason that has nothing to do with the app.
+        for _ in range(3):
+            if r.returncode == 0:
+                break
             need = _required_compile_sdk(log)
-            if need and need > (compile_sdk or target_sdk):
-                compile_sdk = need
-                root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc, compile_sdk)
-                try:
-                    r = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
-                except subprocess.TimeoutExpired:
-                    raise ToolError("the build ran past nineteen minutes and was stopped")
-                except OSError as e:
-                    raise ToolError("could not start Gradle: %s" % str(e)[:200])
-                log = (r.stdout or "") + "\n" + (r.stderr or "")
+            if not need or need <= (compile_sdk or target_sdk):
+                break
+            compile_sdk = need
+            root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc, compile_sdk)
+            try:
+                r = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                raise ToolError("the build ran past nineteen minutes and was stopped")
+            except OSError as e:
+                raise ToolError("could not start Gradle: %s" % str(e)[:200])
+            log = (r.stdout or "") + "\n" + (r.stderr or "")
         took = int(time.time() - started)
         if r.returncode == 0:
             chosen = {"tc": tc, "seconds": took, "gradle_from": gradle_from, "compile_sdk": compile_sdk or target_sdk,
