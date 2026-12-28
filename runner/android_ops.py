@@ -153,6 +153,10 @@ def _app_build_kts(min_sdk, target_sdk, package, release, tc):
         }
     }
 """
+    # The Android plugin 9 configures Kotlin itself; its older generations need
+    # the Kotlin plugin and its options block. Emitting the block without the
+    # plugin is a configuration error, so it follows the plugin.
+    kotlin_options = '    kotlinOptions { jvmTarget = "17" }\n' if tc.get("kotlin_plugin", True) else ""
     plugins = ['    id("com.android.application")']
     if tc.get("kotlin_plugin", True):
         plugins.append('    id("org.jetbrains.kotlin.android")')
@@ -179,8 +183,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+%s    buildFeatures { compose = true }
 }
 
 dependencies {
@@ -191,7 +194,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
 }
 """ % ("\n".join(plugins), package, target_sdk, signing, package, min_sdk, target_sdk, build_type,
-       tc["core_ktx"], tc["activity_compose"], tc["compose_bom"])
+       kotlin_options, tc["core_ktx"], tc["activity_compose"], tc["compose_bom"])
 
 
 def _manifest_xml(package, app_name, activity=".MainActivity"):
