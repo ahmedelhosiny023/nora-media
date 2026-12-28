@@ -27,6 +27,13 @@ case "$tool" in
     # megabytes of weasyprint, pdf2docx and PyMuPDF that a merge never touches.
     $PIP pypdf==5.1.0
     ;;
+  android_build)
+    # Nothing to install: the runner image carries JDK 17 and the Android SDK at
+    # /usr/local/lib/android/sdk, and the tool finds both itself. Fail loudly if
+    # a future image drops them, rather than failing later inside Gradle.
+    test -d /usr/local/lib/android/sdk || { echo "no Android SDK on this runner image" >&2; exit 1; }
+    java -version
+    ;;
   word_to_pdf)
     sudo apt-get update -qq
     sudo apt-get install -y -qq --no-install-recommends libreoffice-writer fonts-dejavu-core
