@@ -156,13 +156,19 @@ jobs:
           d, out = sys.argv[1], sys.argv[2]
           log = open(os.path.join(d, "result.log")).read()
           meta = {}
+          # /usr/bin/time writes after the JSON, so parse the first complete
+          # object from each brace instead of assuming the JSON is the tail.
+          dec = json.JSONDecoder()
           for i in range(len(log) - 1, -1, -1):
-              if log[i] == "{":
-                  try:
-                      meta = json.loads(log[i:]).get("meta") or {}
-                      break
-                  except Exception:
-                      continue
+              if log[i] != "{":
+                  continue
+              try:
+                  value, _ = dec.raw_decode(log[i:])
+              except Exception:
+                  continue
+              if isinstance(value, dict) and "meta" in value:
+                  meta = value.get("meta") or {}
+                  break
           print("| what | value |")
           print("|---|---|")
           print("| render seconds | %s |" % meta.get("render_seconds"))
