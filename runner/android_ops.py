@@ -388,6 +388,21 @@ KOTLIN_ERR = re.compile(r"^e: ")
 JAVA_ERR = re.compile(r"^error: ")
 
 
+def _looks_like_app_code_error(log):
+    """A compile error in the app's own source, rather than a tooling mismatch.
+
+    Only the first kind should stop the fallback: retrying a missing import with
+    an older toolchain would waste a build and say the same thing again.
+    """
+    for line in (log or "").splitlines():
+        t = line.strip()
+        if t.startswith("e: ") and (".kt" in t or ".java" in t):
+            return True
+        if t.startswith("error: ") and (".kt" in t or ".java" in t):
+            return True
+    return False
+
+
 def _failure_message(log, root=None, limit=500):
     """What the compiler said, in the fewest words that still tell him what to fix.
 
