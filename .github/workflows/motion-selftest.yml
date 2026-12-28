@@ -1,0 +1,189 @@
+name: motion-selftest
+
+# Proves video_motion on the real runner image: Node 22, headless Chrome and the
+# renderer are installed the way a dispatched job installs them, then a 15 second
+# sample of our own is rendered through the same entrypoint the app uses.
+# Manual only, no secret, publishes nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      with_audio:
+        description: also mix a music track under the sample
+        required: false
+        default: "no"
+        type: choice
+        options:
+          - "no"
+          - "yes"
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: cache the toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/nora-media
+            ~/.cache/hyperframes
+          key: motion-selftest-v1
+
+      - name: install what the tool needs
+        run: bash runner/install.sh video_motion
+
+      - name: write the sample composition
+        run: |
+          set -euo pipefail
+          P=/tmp/project
+          mkdir -p "$P"
+          cat > "$P/index.html" <<'HTML'
+          <!doctype html>
+          <html lang="ar" dir="rtl" data-resolution="portrait">
+            <head>
+              <meta charset="UTF-8" />
+              <meta name="viewport" content="width=1080, height=1920" />
+              <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+              <style>
+                :root { --ground: #0b1020; --ink: #fff; --accent: #35d0a5; --warm: #ffb703; }
+                * { margin: 0; padding: 0; box-sizing: border-box; }
+                html, body { width: 1080px; height: 1920px; overflow: hidden; background: var(--ground);
+                  font-family: "Noto Sans Arabic", "DejaVu Sans", sans-serif; }
+                #root { position: relative; width: 100%; height: 100%; }
+                .scene { position: absolute; inset: 0; display: flex; flex-direction: column;
+                  align-items: center; justify-content: center; gap: 36px; }
+                .big { color: var(--ink); font-size: 120px; font-weight: 700; }
+                .sub { color: var(--accent); font-size: 56px; font-weight: 600; }
+                .price { color: var(--warm); font-size: 180px; font-weight: 800; }
+                .pill { padding: 18px 46px; border-radius: 999px; background: rgba(255,255,255,0.08);
+                  color: var(--ink); font-size: 44px; }
+                .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 12px;
+                  background: var(--accent); transform-origin: left; }
+              </style>
+            </head>
+            <body>
+              <div id="root" data-composition-id="main" data-start="0" data-duration="15"
+                   data-width="1080" data-height="1920">
+                <div id="s1" class="scene clip" data-start="0" data-duration="15" data-track-index="0">
+                  <div class="big" id="t1">شاي العصر</div>
+                  <div class="sub" id="t1s">من المزرعة إلى كوبك</div>
+                </div>
+                <div id="s2" class="scene clip" data-start="5" data-duration="10" data-track-index="1">
+                  <div class="pill" id="t2">عبوة 250 جرام</div>
+                  <div class="sub" id="t2s">طعم يفتح المزاج</div>
+                </div>
+                <div id="s3" class="scene clip" data-start="10" data-duration="5" data-track-index="2">
+                  <div class="price" id="t3">120</div>
+                  <div class="sub" id="t3s">جنيه فقط</div>
+                </div>
+                <div class="bar" id="bar" data-start="0" data-duration="15" data-track-index="3"></div>
+              </div>
+              <script>
+                const tl = gsap.timeline({ paused: true });
+                gsap.set(["#t1", "#t1s", "#t2", "#t2s", "#t3", "#t3s"], { opacity: 0 });
+                tl.fromTo("#t1", { opacity: 0, y: 90, scale: 0.94 }, { opacity: 1, y: 0, scale: 1, duration: 0.8, ease: "power4.out" }, 0.2);
+                tl.fromTo("#t1s", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.6, ease: "power3.out" }, 0.7);
+                tl.to(["#t1", "#t1s"], { opacity: 0, y: -60, duration: 0.5, ease: "power2.in" }, 4.2);
+                tl.fromTo("#t2", { opacity: 0, x: 240 }, { opacity: 1, x: 0, duration: 0.7, ease: "power4.out" }, 5.0);
+                tl.fromTo("#t2s", { opacity: 0, x: 160 }, { opacity: 1, x: 0, duration: 0.6, ease: "power3.out" }, 5.5);
+                tl.to(["#t2", "#t2s"], { opacity: 0, x: -180, duration: 0.5, ease: "power2.in" }, 9.3);
+                tl.fromTo("#t3", { opacity: 0, scale: 1.5 }, { opacity: 1, scale: 1, duration: 0.6, ease: "back.out(1.7)" }, 10.0);
+                tl.fromTo("#t3s", { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.5, ease: "power3.out" }, 10.6);
+                tl.fromTo("#bar", { scaleX: 0 }, { scaleX: 1, duration: 15, ease: "none" }, 0);
+                window.__timelines = window.__timelines || {};
+                window.__timelines["main"] = tl;
+                tl.seek(0);
+              </script>
+            </body>
+          </html>
+          HTML
+          # A silent 20 second track stands in for a licensed music file.
+          ffmpeg -v error -y -f lavfi -i "sine=frequency=220:duration=20" -c:a libmp3lame -b:a 128k /tmp/project/music.mp3
+          ( cd /tmp/project && zip -qr /tmp/project.zip . )
+          ls -l /tmp/project /tmp/project.zip
+
+      - name: render it
+        run: |
+          set -uo pipefail
+          D=/tmp/job-motion
+          rm -rf "$D"; mkdir -p "$D/inputs" "$D/out"
+          cp /tmp/project.zip "$D/inputs/project.zip"
+          cp /tmp/project/music.mp3 "$D/inputs/music.mp3"
+          WITH_AUDIO="${{ inputs.with_audio }}"
+          python3 - "$D" "$WITH_AUDIO" <<'EOF'
+          import json, sys
+          d, with_audio = sys.argv[1], sys.argv[2]
+          inputs = [{"name": "project.zip", "mime": "application/zip", "path": d + "/inputs/project.zip"}]
+          params = {"fps": 30, "quality": "looks", "filename": "sample.mp4"}
+          if with_audio == "yes":
+              inputs.append({"name": "music.mp3", "mime": "audio/mpeg", "path": d + "/inputs/music.mp3"})
+              params["audio_volume"] = 0.6
+          json.dump({"tool": "video_motion", "params": params, "inputs": inputs},
+                    open(d + "/manifest.json", "w"))
+          EOF
+          /usr/bin/time -f "wall %e s" python3 runner/media_job.py --local "$D" 2>&1 | tee "$D/result.log" || true
+          ls -l "$D/out"
+
+      - name: what came out
+        run: |
+          set -uo pipefail
+          D=/tmp/job-motion
+          OUT=$(ls "$D"/out/*.mp4 2>/dev/null | head -1)
+          {
+            echo "### video_motion self test"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$OUT" ]; then
+            {
+              echo "**no video came out.**"
+              echo
+              echo '```'
+              tail -20 "$D/result.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python3 - "$D" "$OUT" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, os, subprocess, sys
+          d, out = sys.argv[1], sys.argv[2]
+          log = open(os.path.join(d, "result.log")).read()
+          meta = {}
+          for i in range(len(log) - 1, -1, -1):
+              if log[i] == "{":
+                  try:
+                      meta = json.loads(log[i:]).get("meta") or {}
+                      break
+                  except Exception:
+                      continue
+          print("| what | value |")
+          print("|---|---|")
+          print("| render seconds | %s |" % meta.get("render_seconds"))
+          print("| video seconds | %s |" % meta.get("seconds"))
+          print("| size | %s bytes |" % meta.get("bytes"))
+          print("| resolution | %sx%s |" % (meta.get("width"), meta.get("height")))
+          print("| codec | %s |" % meta.get("codec"))
+          print("| audio | %s |" % (meta.get("audio") or "none"))
+          print("| workers | %s |" % meta.get("workers"))
+          print("| renderer | %s |" % meta.get("renderer"))
+          # prove frames actually carry the composition: sample three of them
+          print()
+          print("| frame | mean colour of the picture |")
+          print("|---|---|")
+          for t in (1, 6, 12):
+              r = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", out,
+                                  "-frames:v", "1", "-vf", "scale=1:1", "-f", "rawvideo",
+                                  "-pix_fmt", "rgb24", "-"], capture_output=True)
+              rgb = tuple(r.stdout[:3]) if r.stdout else (0, 0, 0)
+              print("| %ss | rgb%s |" % (t, rgb))
+          print()
+          print("_Frames sampled from the rendered file itself, not from the source HTML._")
+          EOF
+          cat "$GITHUB_STEP_SUMMARY"
