@@ -125,7 +125,7 @@ def _root_build_kts(tc):
     return "\n".join(lines) + "\n"
 
 
-def _app_build_kts(min_sdk, target_sdk, package, release, tc):
+def _app_build_kts(min_sdk, target_sdk, package, release, tc, compile_sdk=None):
     signing = ""
     build_type = """    buildTypes {
         release { isMinifyEnabled = false }
@@ -196,7 +196,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
 }
-""" % ("\n".join(plugins), package, target_sdk, signing, package, min_sdk, target_sdk, build_type,
+""" % ("\n".join(plugins), package, compile_sdk or target_sdk, signing, package, min_sdk, target_sdk, build_type,
        kotlin_options, tc["core_ktx"], tc["activity_compose"], tc["compose_bom"])
 
 
@@ -286,7 +286,8 @@ def _place_app(tree, main_dir, package):
             shutil.copy2(f, dest_dir / f.name)
 
 
-def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".MainActivity", release=False, tc=None):
+def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".MainActivity", release=False, tc=None,
+              compile_sdk=None):
     root = work / "project"
     if root.exists():
         shutil.rmtree(root, ignore_errors=True)
@@ -300,7 +301,8 @@ def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".Mai
     if release:
         props += "android.enableR8.fullMode=true\n"
     (root / "gradle.properties").write_text(props, "utf-8")
-    (root / "app" / "build.gradle.kts").write_text(_app_build_kts(min_sdk, target_sdk, package, release, tc), "utf-8")
+    (root / "app" / "build.gradle.kts").write_text(
+        _app_build_kts(min_sdk, target_sdk, package, release, tc, compile_sdk), "utf-8")
     (root / "app" / "proguard-rules.pro").write_text("# No extra rules: Compose and AndroidX ship their own.\n", "utf-8")
     _place_app(tree, main_dir, package)
     if not (main_dir / "AndroidManifest.xml").exists():
@@ -404,6 +406,13 @@ def _looks_like_app_code_error(log):
         if t.startswith("error: ") and (".kt" in t or ".java" in t):
             return True
     return False
+
+
+def _required_compile_sdk(log):
+    """The compileSdk the downloaded libraries insist on, when they say so."""
+    found = [int(m) for m in re.findall(r"compile against version (\d+) or later", log)]
+    found += [int(m) for m in re.findall(r"compileSdkVersion = (\d+)", log)]
+    return max(found) if found else None
 
 
 def _attempts_message(attempts):
@@ -524,6 +533,7 @@ def android_build(p, inputs, outdir):
     # build and say the same thing.
     attempts = []
     chosen = None
+    compile_sdk = None
     last = len(toolchain.candidates())
     for i, tc in enumerate(toolchain.candidates()):
         root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc)
@@ -547,10 +557,25 @@ def android_build(p, inputs, outdir):
             raise ToolError("the build ran past nineteen minutes and was stopped")
         except OSError as e:
             raise ToolError("could not start Gradle: %s" % str(e)[:200])
-        took = int(time.time() - started)
         log = (r.stdout or "") + "\n" + (r.stderr or "")
+        if r.returncode != 0:
+            # A library can demand a newer compileSdk than the app targets. That
+            # is a one-line fix, so do it and build again rather than fall back
+            # to older tools for a reason that has nothing to do with the app.
+            need = _required_compile_sdk(log)
+            if need and need > (compile_sdk or target_sdk):
+                compile_sdk = need
+                root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc, compile_sdk)
+                try:
+                    r = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    raise ToolError("the build ran past nineteen minutes and was stopped")
+                except OSError as e:
+                    raise ToolError("could not start Gradle: %s" % str(e)[:200])
+                log = (r.stdout or "") + "\n" + (r.stderr or "")
+        took = int(time.time() - started)
         if r.returncode == 0:
-            chosen = {"tc": tc, "seconds": took, "gradle_from": gradle_from,
+            chosen = {"tc": tc, "seconds": took, "gradle_from": gradle_from, "compile_sdk": compile_sdk or target_sdk,
                       "source": "newest" if i == 0 else "known-good"}
             break
         message = _failure_message(log, root)
@@ -592,6 +617,7 @@ def android_build(p, inputs, outdir):
                      "toolchain_source": chosen["source"],
                      "toolchain_attempts": attempts,
                      "template_replaced": replaced, "launcher_activity": activity,
-                     "gradle": chosen["gradle_from"], "bytes": out.stat().st_size,
+                     "gradle": chosen["gradle_from"], "compile_sdk": chosen["compile_sdk"],
+                     "bytes": out.stat().st_size,
                      "build_seconds": chosen["seconds"], "dex_files": len(dexes),
                      "jdk": Path(java).name, "apk_from": str(apk.relative_to(root))}}
