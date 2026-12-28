@@ -166,14 +166,14 @@ dependencies {
 """ % (package, target_sdk, package, min_sdk, target_sdk, COMPOSE_BOM)
 
 
-def _manifest_xml(package, app_name):
+def _manifest_xml(package, app_name, activity=".MainActivity"):
     label = app_name.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")
     return """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
         android:label="%s"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name="%s" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -181,17 +181,42 @@ def _manifest_xml(package, app_name):
         </activity>
     </application>
 </manifest>
-""" % label
+""" % (label, activity)
 
 
-def _merge_tree(src, dest):
+TEMPLATE_OWNED = {"AndroidManifest.xml", "build.gradle", "build.gradle.kts", "settings.gradle",
+                  "settings.gradle.kts", "gradle.properties", "gradlew", "gradlew.bat", "gradle"}
+
+
+ACTIVITY_RE = re.compile(r"class\s+(\w+)\s*:\s*(?:ComponentActivity|AppCompatActivity|Activity)\b")
+
+
+def _launcher_activity(sources):
+    """The activity the generated manifest should open.
+
+    The app writes its own class; the template owns the manifest, so point the
+    manifest at the activity the source declares. A class named other than
+    MainActivity would otherwise build into an APK with nothing to launch.
+    """
+    for f in sources:
+        try:
+            text = f.read_text("utf-8", errors="replace")
+        except OSError:
+            continue
+        m = ACTIVITY_RE.search(text)
+        if m:
+            return "." + m.group(1)
+    return ".MainActivity"
+
+
+def _merge_tree(src, dest, skip=()):
     dest.mkdir(parents=True, exist_ok=True)
     for item in src.iterdir():
-        if item.name == "__MACOSX":
+        if item.name == "__MACOSX" or item.name in skip or item.name == "build":
             continue
         target = dest / item.name
         if item.is_dir():
-            _merge_tree(item, target)
+            _merge_tree(item, target, skip)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target)
@@ -201,13 +226,14 @@ def _place_app(tree, main_dir, package):
     """Put the app's own source, resources and manifest where the scaffold expects them."""
     main_dir.mkdir(parents=True, exist_ok=True)
     marks = ("java", "kotlin", "res", "assets", "AndroidManifest.xml")
+    skip = TEMPLATE_OWNED
     for cand in ("app/src/main", "src/main", "main"):
         d = tree / cand
         if d.is_dir() and any((d / m).exists() for m in marks):
-            _merge_tree(d, main_dir)
+            _merge_tree(d, main_dir, skip)
             return
     if any((tree / m).exists() for m in marks):
-        _merge_tree(tree, main_dir)
+        _merge_tree(tree, main_dir, skip)
         return
 
     # Loose source files: keep a package-shaped folder path, and put bare files
@@ -226,7 +252,7 @@ def _place_app(tree, main_dir, package):
             shutil.copy2(f, dest_dir / f.name)
 
 
-def _scaffold(tree, work, package, app_name, min_sdk, target_sdk):
+def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".MainActivity"):
     root = work / "project"
     if root.exists():
         shutil.rmtree(root, ignore_errors=True)
@@ -241,7 +267,7 @@ def _scaffold(tree, work, package, app_name, min_sdk, target_sdk):
     (root / "app" / "build.gradle.kts").write_text(_app_build_kts(min_sdk, target_sdk, package), "utf-8")
     _place_app(tree, main_dir, package)
     if not (main_dir / "AndroidManifest.xml").exists():
-        (main_dir / "AndroidManifest.xml").write_text(_manifest_xml(package, app_name), "utf-8")
+        (main_dir / "AndroidManifest.xml").write_text(_manifest_xml(package, app_name, activity), "utf-8")
     return root
 
 
@@ -287,13 +313,45 @@ def _gradle_command(root):
     return [_gradle_home()], "downloaded"
 
 
-def _tail(text, limit=400):
-    """The part of a Gradle failure a person can act on."""
-    lines = (text or "").splitlines()
-    for i, line in enumerate(lines):
-        if "What went wrong" in line or line.startswith("FAILURE:"):
-            return " | ".join(l.strip() for l in lines[i:i + 6] if l.strip())[:limit]
-    return " | ".join(l.strip() for l in lines[-6:] if l.strip())[:limit]
+TASK_FAILED = re.compile(r"^> Task (\S+) FAILED")
+KOTLIN_ERR = re.compile(r"^e: ")
+JAVA_ERR = re.compile(r"^error: ")
+
+
+def _failure_message(log, root=None, limit=500):
+    """What the compiler said, in the fewest words that still tell him what to fix.
+
+    The app shows this text unchanged, so a generic "build failed" would make
+    the loop useless: he has to be able to tell a missing import from a broken
+    manifest. Take the failing task and the compiler's own error lines.
+    """
+    lines = [l.rstrip() for l in (log or "").splitlines()]
+    failed = []
+    for line in lines:
+        m = TASK_FAILED.match(line.strip())
+        if m and m.group(1) not in failed:
+            failed.append(m.group(1))
+    errors = [l.strip() for l in lines if KOTLIN_ERR.match(l.strip()) or JAVA_ERR.match(l.strip())]
+    if not errors:
+        for i, line in enumerate(lines):
+            if "What went wrong" in line:
+                block = [l.strip() for l in lines[i + 1:i + 5] if l.strip() and not l.strip().startswith("Try:")]
+                errors.extend(block)
+                break
+    if not errors:
+        errors = [l.strip() for l in lines[-4:] if l.strip()]
+    task = (failed[-1].lstrip(":") if failed else "")
+    msg = (task + " failed: " if task else "the build failed: ") + " | ".join(errors[:4])
+    # The paths are the scaffold's own, and he never sees that layout: leave the
+    # file name he knows and the line and column he can act on.
+    msg = msg.replace("file://", "")
+    if root is not None:
+        msg = msg.replace(str(root) + "/", "")
+    msg = re.sub(r"app/src/main/(?:java|kotlin)/\S*/", "", msg)
+    msg = re.sub(r"\s+", " ", msg)
+    if len(msg) > limit:
+        msg = msg[:limit].rsplit(" ", 1)[0] + "..."
+    return msg
 
 
 @tool("android_build")
@@ -336,13 +394,12 @@ def android_build(p, inputs, outdir):
     _unzip(src, unpacked)
     tree = _strip_single_dir(unpacked)
 
-    root = _project_root(tree)
-    scaffolded = root is None
-    if scaffolded:
-        sources = [f for f in tree.rglob("*") if f.suffix in (".kt", ".java") and f.is_file()]
-        if not sources:
-            raise ToolError("that zip has no .kt or .java files, so there is nothing to build")
-        root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk)
+    sources = [f for f in tree.rglob("*") if f.suffix in (".kt", ".java") and f.is_file()]
+    if not sources:
+        raise ToolError("that zip has no .kt or .java files, so there is nothing to build")
+    replaced = sorted({p.name for p in tree.rglob("*") if p.is_file() and p.name in TEMPLATE_OWNED})
+    activity = _launcher_activity(sources)
+    root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity)
     gradle, gradle_from = _gradle_command(root)
 
     env = dict(os.environ)
@@ -366,7 +423,7 @@ def android_build(p, inputs, outdir):
     took = int(time.time() - started)
     log = (r.stdout or "") + "\n" + (r.stderr or "")
     if r.returncode != 0:
-        raise ToolError("the build failed after %ds: %s" % (took, _tail(log)))
+        raise ToolError(_failure_message(log, root))
 
     apks = [a for a in root.glob("**/build/outputs/apk/**/*.apk") if a.is_file()]
     if not apks:
@@ -392,7 +449,8 @@ def android_build(p, inputs, outdir):
     return {"outputs": [{"path": out, "name": out.name,
                          "mime": "application/vnd.android.package-archive"}],
             "meta": {"package": package, "app_name": app_name, "min_sdk": min_sdk,
-                     "target_sdk": target_sdk, "scaffolded": scaffolded,
+                     "target_sdk": target_sdk, "scaffolded": True,
+                     "template_replaced": replaced, "launcher_activity": activity,
                      "gradle": gradle_from, "bytes": out.stat().st_size,
                      "build_seconds": took, "dex_files": len(dexes),
                      "jdk": Path(java).name, "apk_from": str(apk.relative_to(root))}}
