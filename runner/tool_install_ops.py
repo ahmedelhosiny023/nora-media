@@ -42,11 +42,36 @@ def _clean_env():
     return env
 
 
+def _without_network(cmd):
+    """Ways to run a command with no network, best first.
+
+    A user namespace with an empty network needs no privileges where the kernel
+    allows unprivileged namespaces; in a container that forbids them, the same
+    thing is done with sudo and the user is dropped back to itself inside.
+    """
+    return [
+        ["unshare", "-r", "-n", "--"] + cmd,
+        ["sudo", "-n", "unshare", "-n", "--", "setpriv",
+         "--reuid", str(os.getuid()), "--regid", str(os.getgid()), "--clear-groups", "--"] + cmd,
+    ]
+
+
 def _run(cmd, cwd=None, env=None, timeout=600, network_off=False):
     if network_off:
-        # A user namespace with its own empty network: the sample cannot reach
-        # anything, not even by accident.
-        cmd = ["unshare", "-r", "-n", "--"] + cmd
+        last = None
+        for attempt in _without_network(cmd):
+            result = _run_once(attempt, cwd, env, timeout)
+            # Only the isolation itself can be retried: a sample that failed for
+            # its own reasons must not be run twice.
+            if result.returncode == 0 or "unshare" not in (result.stderr or ""):
+                return result
+            last = result
+        raise ToolError("could not run the sample with the network switched off: %s"
+                        % ((last.stderr or "").strip()[:200] if last else "no isolation available"))
+    return _run_once(cmd, cwd, env, timeout)
+
+
+def _run_once(cmd, cwd=None, env=None, timeout=600):
     try:
         return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
