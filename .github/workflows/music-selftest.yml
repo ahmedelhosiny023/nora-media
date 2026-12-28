@@ -1,0 +1,131 @@
+name: music-selftest
+
+# Measures ACE Music v1 Flash on the runner: how long the install takes, how much
+# disk it needs, and how long a 15 second instrumental takes to generate on CPU.
+# Nothing of Ahmed's is used as input. Manual only, no secret, publishes nothing.
+#
+# Licence: the code is Apache-2.0, the weights are under the ACE Music v1 Flash
+# Community License Agreement. Commercial use is permitted with a visible
+# "ACE Music" link to acemusic.ai, a $500k revenue threshold, and a separate
+# written licence if the product's main purpose is generating music.
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: length of the clip to generate
+        required: false
+        default: "15"
+        type: string
+
+jobs:
+  music:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: what the runner has
+        run: |
+          set -uo pipefail
+          nproc
+          free -g || true
+          df -h / /tmp || true
+          uname -a
+
+      - name: make room
+        run: |
+          set -uo pipefail
+          # The image ships toolchains this job does not need. Removing them is
+          # the difference between 13 GB of models fitting and not fitting.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" /opt/hostedtoolcache 2>/dev/null || true
+          sudo apt-get clean || true
+          df -h /
+
+      - name: install acemusic (timed)
+        run: |
+          set -uo pipefail
+          PREFIX=/opt/acemusic
+          sudo mkdir -p "$PREFIX"
+          sudo chown "$USER" "$PREFIX"
+          START=$(date +%s)
+          curl -fsSL https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/install.sh \
+            -o /tmp/install-ace.sh
+          echo "--- installer size: $(stat -c %s /tmp/install-ace.sh) bytes"
+          timeout 2400 sh /tmp/install-ace.sh --prefix "$PREFIX" > /tmp/ace-install.log 2>&1
+          RC=$?
+          END=$(date +%s)
+          echo "install_exit=$RC install_seconds=$((END - START))" | tee /tmp/ace-install-summary.txt
+          tail -40 /tmp/ace-install.log || true
+          df -h /
+          du -sh "$PREFIX" 2>/dev/null || true
+          du -sh ~/.cache 2>/dev/null || true
+
+      - name: models and environment size
+        run: |
+          set -uo pipefail
+          {
+            echo "### ACE Music on the runner"
+            echo
+            echo "| what | value |"
+            echo "|---|---|"
+            echo "| install exit | $(sed -n 's/.*install_exit=\([0-9]*\).*/\1/p' /tmp/ace-install-summary.txt) |"
+            echo "| install seconds | $(sed -n 's/.*install_seconds=\([0-9]*\).*/\1/p' /tmp/ace-install-summary.txt) |"
+            echo "| install prefix | $(du -sh /opt/acemusic 2>/dev/null | cut -f1 || echo missing) |"
+            echo "| free disk after | $(df -h / | awk 'NR==2 {print $4}') |"
+          } > /tmp/summary.md
+          cat /tmp/summary.md
+
+      - name: generate a clip (timed)
+        run: |
+          set -uo pipefail
+          ACEMUSIC=/opt/acemusic/acemusic
+          if [ ! -x "$ACEMUSIC" ]; then
+            echo "no acemusic binary was installed, so nothing was generated" | tee /tmp/gen-summary.txt
+            exit 0
+          fi
+          START=$(date +%s)
+          timeout 1800 "$ACEMUSIC" run "warm cinematic instrumental, slow strings and soft piano, no vocals" \
+            --instrumental --duration "${{ inputs.seconds }}" --backend cpp \
+            -o /tmp/clip.flac > /tmp/ace-gen.log 2>&1
+          RC=$?
+          END=$(date +%s)
+          echo "gen_exit=$RC gen_seconds=$((END - START))" | tee /tmp/gen-summary.txt
+          tail -30 /tmp/ace-gen.log || true
+          ls -l /tmp/clip.flac 2>/dev/null || true
+          ffprobe -v error -show_entries format=duration,size,format_name -show_entries stream=codec_name,channels,sample_rate \
+            -of default=noprint_wrappers=1 /tmp/clip.flac 2>/dev/null || true
+
+      - name: what came out
+        run: |
+          set -uo pipefail
+          {
+            echo "### ACE Music on the runner"
+            echo
+            echo "| what | value |"
+            echo "|---|---|"
+            echo "| install exit | $(sed -n 's/.*install_exit=\([0-9]*\).*/\1/p' /tmp/ace-install-summary.txt) |"
+            echo "| install seconds | $(sed -n 's/.*install_seconds=\([0-9]*\).*/\1/p' /tmp/ace-install-summary.txt) |"
+            echo "| install size | $(du -sh /opt/acemusic 2>/dev/null | cut -f1 || echo missing) |"
+            echo "| generate exit | $(sed -n 's/.*gen_exit=\([0-9]*\).*/\1/p' /tmp/gen-summary.txt 2>/dev/null || echo n/a) |"
+            echo "| generate seconds | $(sed -n 's/.*gen_seconds=\([0-9]*\).*/\1/p' /tmp/gen-summary.txt 2>/dev/null || echo n/a) |"
+            if [ -f /tmp/clip.flac ]; then
+              echo "| output bytes | $(stat -c %s /tmp/clip.flac) |"
+              echo "| output format | $(ffprobe -v error -show_entries format=format_name -of csv=p=0 /tmp/clip.flac 2>/dev/null) |"
+              echo "| output seconds | $(ffprobe -v error -show_entries format=duration -of csv=p=0 /tmp/clip.flac 2>/dev/null) |"
+              echo "| channels / rate | $(ffprobe -v error -show_entries stream=channels,sample_rate -of csv=p=0 /tmp/clip.flac 2>/dev/null) |"
+            else
+              echo "| output | no audio was produced |"
+            fi
+            echo
+            if [ ! -f /tmp/clip.flac ]; then
+              echo "install log tail:"
+              echo '```'
+              tail -25 /tmp/ace-install.log 2>/dev/null || echo "no install log"
+              echo '```'
+              echo "generate log tail:"
+              echo '```'
+              tail -25 /tmp/ace-gen.log 2>/dev/null || echo "no generate log"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
