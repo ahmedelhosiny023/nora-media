@@ -1,12 +1,23 @@
 name: android-selftest
 
-# Proves android_build on a real project, on the real runner image: the app's
-# source and resources are written here with no build files and no manifest,
-# zipped, and built through the same entrypoint a dispatched job uses - so the
-# scaffold path is what gets tested. Manual only, no secret, publishes nothing.
+# Proves android_build on the real runner image. The app's source and resources
+# are written here with no build files and no manifest, zipped, and built
+# through the same entrypoint a dispatched job uses, so the scaffold path is
+# what gets tested. mode=broken builds a source with a deliberate mistake, to
+# show the error text the app would show him. Manual only, no secret, publishes
+# nothing.
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: good builds a working app, broken proves the error text
+        required: false
+        default: good
+        type: choice
+        options:
+          - good
+          - broken
 
 jobs:
   build:
@@ -30,40 +41,46 @@ jobs:
           A=/tmp/app
           mkdir -p "$A/src/main/java/com/example/minimal" "$A/src/main/res/values"
 
-          cat > "$A/src/main/java/com/example/minimal/MainActivity.kt" <<'EOF'
-          package com.example.minimal
+          if [ "${{ inputs.mode }}" = "broken" ]; then
+            BODY='                  Text(Greeting())'
+          else
+            BODY='                  Text("Nora build check")'
+          fi
 
-          import android.os.Bundle
-          import androidx.activity.ComponentActivity
-          import androidx.activity.compose.setContent
-          import androidx.compose.foundation.layout.Arrangement
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.layout.fillMaxSize
-          import androidx.compose.material3.MaterialTheme
-          import androidx.compose.material3.Surface
-          import androidx.compose.material3.Text
-          import androidx.compose.runtime.Composable
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-
-          class MainActivity : ComponentActivity() {
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { Hello() } } }
-              }
-          }
-
-          @Composable
-          fun Hello() {
-              Column(
-                  modifier = Modifier.fillMaxSize(),
-                  verticalArrangement = Arrangement.Center,
-                  horizontalAlignment = Alignment.CenterHorizontally
-              ) {
-                  Text("Nora build check")
-              }
-          }
-          EOF
+          {
+            echo 'package com.example.minimal'
+            echo
+            echo 'import android.os.Bundle'
+            echo 'import androidx.activity.ComponentActivity'
+            echo 'import androidx.activity.compose.setContent'
+            echo 'import androidx.compose.foundation.layout.Arrangement'
+            echo 'import androidx.compose.foundation.layout.Column'
+            echo 'import androidx.compose.foundation.layout.fillMaxSize'
+            echo 'import androidx.compose.material3.MaterialTheme'
+            echo 'import androidx.compose.material3.Surface'
+            echo 'import androidx.compose.material3.Text'
+            echo 'import androidx.compose.runtime.Composable'
+            echo 'import androidx.compose.ui.Alignment'
+            echo 'import androidx.compose.ui.Modifier'
+            echo
+            echo 'class HomeActivity : ComponentActivity() {'
+            echo '    override fun onCreate(savedInstanceState: Bundle?) {'
+            echo '        super.onCreate(savedInstanceState)'
+            echo '        setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { Hello() } } }'
+            echo '    }'
+            echo '}'
+            echo
+            echo '@Composable'
+            echo 'fun Hello() {'
+            echo '    Column('
+            echo '        modifier = Modifier.fillMaxSize(),'
+            echo '        verticalArrangement = Arrangement.Center,'
+            echo '        horizontalAlignment = Alignment.CenterHorizontally'
+            echo '    ) {'
+            echo "$BODY"
+            echo '    }'
+            echo '}'
+          } > "$A/src/main/java/com/example/minimal/HomeActivity.kt"
 
           cat > "$A/src/main/res/values/strings.xml" <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
@@ -98,16 +115,20 @@ jobs:
 
       - name: run the real tool
         run: |
-          set -euo pipefail
+          set -uo pipefail
           python3 runner/media_job.py --local /tmp/job | tee /tmp/job/result.log
+          echo "exit_code=${PIPESTATUS[0]}" > /tmp/job/status.txt
+          cat /tmp/job/status.txt
 
       - name: what came out
         run: |
-          set -euo pipefail
-          APK=$(ls /tmp/job/out/*.apk | head -1)
-          echo "apk: $APK"
-          ls -l "$APK"
-          python3 - "$APK" /tmp/job/result.log >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          set -uo pipefail
+          MODE="${{ inputs.mode }}"
+          if [ "$MODE" = "good" ]; then
+            APK=$(ls /tmp/job/out/*.apk | head -1)
+            echo "apk: $APK"
+            ls -l "$APK"
+            python3 - "$APK" /tmp/job/result.log >> "$GITHUB_STEP_SUMMARY" <<'EOF'
           import json, sys, zipfile
           apk, log_path = sys.argv[1], sys.argv[2]
           size = len(open(apk, "rb").read())
@@ -119,7 +140,7 @@ jobs:
               meta = json.loads(text[text.rfind("\n{"):])["meta"]
           except Exception:
               meta = {}
-          print("### android_build self test")
+          print("### android_build self test: good build")
           print()
           print("| what | value |")
           print("|---|---|")
@@ -128,11 +149,33 @@ jobs:
           print("| zip entries | %d |" % len(names))
           print("| AndroidManifest.xml inside | %s |" % ("AndroidManifest.xml" in names))
           print("| classes.dex inside | %s |" % (", ".join(dex) or "none"))
-          print("| scaffolded by the tool | %s |" % meta.get("scaffolded"))
-          print("| gradle used | %s |" % meta.get("gradle"))
-          print("| build seconds (tool) | %s |" % meta.get("build_seconds"))
+          print("| scaffolded | %s |" % meta.get("scaffolded"))
+          print("| template replaced | %s |" % (meta.get("template_replaced"),))
+          print("| launcher activity | %s |" % meta.get("launcher_activity"))
+          print("| gradle | %s |" % meta.get("gradle"))
+          print("| build seconds | %s |" % meta.get("build_seconds"))
           print("| jdk | %s |" % meta.get("jdk"))
-          print("| package | %s |" % meta.get("package"))
-          print("| apk path in project | %s |" % meta.get("apk_from"))
+          print("| apk path | %s |" % meta.get("apk_from"))
           EOF
-          cat "$GITHUB_STEP_SUMMARY"
+            cat "$GITHUB_STEP_SUMMARY"
+          else
+            ERROR=$(grep -m1 "^TOOL ERROR:" /tmp/job/result.log || true)
+            {
+              echo "### android_build self test: broken build"
+              echo
+              echo "The app would show him this text, unchanged:"
+              echo
+              echo '```'
+              echo "${ERROR#TOOL ERROR: }"
+              echo '```'
+              echo
+              echo "- exit code: $(cat /tmp/job/status.txt)"
+              echo "- names the failing task: $(echo "$ERROR" | grep -c compileDebugKotlin)"
+              echo "- carries the compiler's line: $(echo "$ERROR" | grep -c 'Unresolved reference: Greeting')"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$GITHUB_STEP_SUMMARY"
+            if ! echo "$ERROR" | grep -q "Unresolved reference: Greeting"; then
+              echo "the error text did not carry the compiler's words" >&2
+              exit 1
+            fi
+          fi
