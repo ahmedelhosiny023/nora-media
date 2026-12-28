@@ -8,13 +8,17 @@ resources in and runs Gradle.
 
 The build runs the project's own Gradle build, which means the app's code is
 compiled on this machine. That is inherent to building an APK, and it is the
-same trust a person gives a project by building it themselves. Nothing is
-signed with a real key and nothing is published: a debug APK comes back.
+same trust a person gives a project by building it themselves. The APK is
+signed with the one key the runner holds, so a later build installs over an
+earlier one, and nothing is published.
 """
+import base64
+import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.request
 import zipfile
@@ -125,18 +129,14 @@ def _root_build_kts(tc):
     return "\n".join(lines) + "\n"
 
 
-def _app_build_kts(min_sdk, target_sdk, package, release, tc, compile_sdk=None):
-    signing = ""
-    build_type = """    buildTypes {
-        release { isMinifyEnabled = false }
-    }
-"""
-    if release:
-        signing = """
+def _app_build_kts(min_sdk, target_sdk, package, release, tc, compile_sdk=None, version_code=1):
+    # Every build, debug or release, is signed with the one key the runner
+    # holds. A debug build signed with a per-run debug key could never install
+    # over an earlier build, and updating in place is the whole point.
+    signing = """
     signingConfigs {
         create("personal") {
-            // A key this runner generated for personal use. Not a store key:
-            // it exists so the APK installs on a phone, nothing more.
+            // A key made once for this app's own builds. Not a store key.
             storeFile = file(System.getenv("NORA_KEYSTORE") ?: "")
             storePassword = System.getenv("NORA_KEYSTORE_PASS")
             keyAlias = "nora"
@@ -144,13 +144,21 @@ def _app_build_kts(min_sdk, target_sdk, package, release, tc, compile_sdk=None):
         }
     }
 """
+    if release:
         build_type = """    buildTypes {
+        debug { signingConfig = signingConfigs.getByName("personal") }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfig = signingConfigs.getByName("personal")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+    }
+"""
+    else:
+        build_type = """    buildTypes {
+        debug { signingConfig = signingConfigs.getByName("personal") }
+        release { isMinifyEnabled = false }
     }
 """
     # The Android plugin 9 configures Kotlin itself; its older generations need
@@ -176,7 +184,7 @@ android {
         applicationId = "%s"
         minSdk = %d
         targetSdk = %d
-        versionCode = 1
+        versionCode = %d
         versionName = "1.0"
     }
 
@@ -196,7 +204,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
 }
-""" % ("\n".join(plugins), package, compile_sdk or target_sdk, signing, package, min_sdk, target_sdk, build_type,
+""" % ("\n".join(plugins), package, compile_sdk or target_sdk, signing, package, min_sdk, target_sdk, int(version_code), build_type,
        kotlin_options, tc["core_ktx"], tc["activity_compose"], tc["compose_bom"])
 
 
@@ -287,7 +295,7 @@ def _place_app(tree, main_dir, package):
 
 
 def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".MainActivity", release=False, tc=None,
-              compile_sdk=None):
+              compile_sdk=None, version_code=1):
     root = work / "project"
     if root.exists():
         shutil.rmtree(root, ignore_errors=True)
@@ -302,7 +310,7 @@ def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".Mai
         props += "android.enableR8.fullMode=true\n"
     (root / "gradle.properties").write_text(props, "utf-8")
     (root / "app" / "build.gradle.kts").write_text(
-        _app_build_kts(min_sdk, target_sdk, package, release, tc, compile_sdk), "utf-8")
+        _app_build_kts(min_sdk, target_sdk, package, release, tc, compile_sdk, version_code), "utf-8")
     (root / "app" / "proguard-rules.pro").write_text("# No extra rules: Compose and AndroidX ship their own.\n", "utf-8")
     _place_app(tree, main_dir, package)
     if not (main_dir / "AndroidManifest.xml").exists():
@@ -313,19 +321,15 @@ def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".Mai
 # ---- gradle -----------------------------------------------------------------
 
 KEYSTORE_PASS = "nora-personal-use"
+KEYSTORE_PATH = Path.home() / ".cache" / "nora-media" / "android" / "personal.p12"
+VERSION_CODES = Path.home() / ".cache" / "nora-media" / "android" / "version_codes.json"
 
 
-def _ensure_keystore():
-    """A personal-use signing key, made once and kept between runs.
+def _keystore_pass():
+    return (os.environ.get("NORA_KEYSTORE_PASS") or "").strip() or KEYSTORE_PASS
 
-    Kept rather than made fresh each time so a later build installs over an
-    earlier one on the same phone: Android refuses an update signed with a
-    different key. It lives with the other caches, so the workflow's cache
-    step keeps it. It is not a store key and there is no store upload.
-    """
-    path = Path.home() / ".cache" / "nora-media" / "android" / "personal.p12"
-    if path.exists():
-        return str(path)
+
+def _make_keystore(path, password):
     path.parent.mkdir(parents=True, exist_ok=True)
     keytool = shutil.which("keytool")
     if not keytool:
@@ -333,11 +337,11 @@ def _ensure_keystore():
         if home:
             keytool = str(Path(home, "bin", "keytool"))
     if not keytool or not Path(keytool).exists():
-        raise ToolError("no keytool on this runner, so a release build cannot be signed")
+        raise ToolError("no keytool on this runner, so a build cannot be signed")
     cmd = [keytool, "-genkeypair", "-noprompt", "-storetype", "PKCS12",
            "-keystore", str(path), "-alias", "nora", "-keyalg", "RSA", "-keysize", "2048",
-           "-validity", "10000", "-storepass", KEYSTORE_PASS, "-keypass", KEYSTORE_PASS,
-           "-dname", "CN=Nora personal use, O=Nora, C=EG"]
+           "-validity", "10950", "-storepass", password, "-keypass", password,
+           "-dname", "CN=NORA Personal Build, O=NORA, C=EG"]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     except Exception as e:  # noqa: BLE001
@@ -345,6 +349,81 @@ def _ensure_keystore():
     if r.returncode != 0 or not path.exists():
         raise ToolError("could not make a signing key: %s" % ((r.stderr or "").strip()[:200]))
     return str(path)
+
+
+def _ensure_keystore():
+    """The one key every build is signed with, from the repository secret.
+
+    Android refuses to install an update signed with a different key, so this
+    key is made once and never regenerated: it arrives as a base64 secret and is
+    written to a file for Gradle. A cache copy is kept as a fallback for local
+    runs, but the secret is the source of truth.
+    """
+    if os.environ.get("NORA_THROWAWAY_KEY"):
+        # Selftest only: a key made fresh each time, so the test can show that a
+        # build signed with a different key carries a different certificate.
+        tmp = Path(tempfile.mkdtemp(prefix="nora-throwaway-")) / "throwaway.p12"
+        return _make_keystore(tmp, _keystore_pass())
+    blob = (os.environ.get("NORA_KEYSTORE_B64") or "").strip()
+    if blob:
+        try:
+            data = base64.b64decode(blob, validate=True)
+        except Exception:  # noqa: BLE001
+            raise ToolError("the signing key secret is not valid base64")
+        KEYSTORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        KEYSTORE_PATH.write_bytes(data)
+        try:
+            os.chmod(KEYSTORE_PATH, 0o600)
+        except OSError:
+            pass
+        return str(KEYSTORE_PATH)
+    if KEYSTORE_PATH.exists():
+        return str(KEYSTORE_PATH)
+    raise ToolError("this build cannot be signed: the signing key is missing from the job "
+                    "(set the NORA_KEYSTORE_B64 secret)")
+
+
+def _last_version_code(package):
+    try:
+        data = json.loads(VERSION_CODES.read_text("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    v = data.get(package)
+    return int(v) if isinstance(v, (int, float)) else None
+
+
+def _remember_version_code(package, code):
+    try:
+        VERSION_CODES.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads(VERSION_CODES.read_text("utf-8"))
+        except Exception:  # noqa: BLE001
+            data = {}
+        data[package] = int(code)
+        VERSION_CODES.write_text(json.dumps(data), "utf-8")
+    except OSError:
+        pass
+
+
+def _version_code(p, package):
+    """The versionCode for this build, refused if the phone would not update.
+
+    Android installs an update only when the versionCode is higher than the one
+    already there, so a repeat or a step back is caught here rather than at the
+    phone, where the only message is a refusal to install.
+    """
+    code = P.opt_num(p, "version_code", lo=1, hi=2100000000, integer=True)
+    last = _last_version_code(package)
+    if code is None:
+        if last is not None:
+            raise ToolError("this app was last built as version %d, so this build needs a version_code "
+                            "higher than that or the phone will refuse the update" % last)
+        raise ToolError("missing parameter: version_code. Android only installs an update with a "
+                        "higher version code, so every build needs one")
+    if last is not None and int(code) <= last:
+        raise ToolError("version_code %d is not higher than %d, the last version built for %s, "
+                        "so the phone would refuse the update" % (int(code), last, package))
+    return int(code)
 
 
 def _gradle_home(version=GRADLE_VERSION):
@@ -527,9 +606,9 @@ def android_build(p, inputs, outdir):
         "ANDROID_USER_HOME": str(android_user_home),
         "TERM": "dumb",
     })
-    if release:
-        env["NORA_KEYSTORE"] = _ensure_keystore()
-        env["NORA_KEYSTORE_PASS"] = KEYSTORE_PASS
+    version_code = _version_code(p, package)
+    env["NORA_KEYSTORE"] = _ensure_keystore()
+    env["NORA_KEYSTORE_PASS"] = _keystore_pass()
 
     # The newest stable versions first, then the set last known to work. An
     # update that breaks the build falls back instead of failing the job, and
@@ -541,7 +620,8 @@ def android_build(p, inputs, outdir):
     compile_sdk = None
     last = len(toolchain.candidates())
     for i, tc in enumerate(toolchain.candidates()):
-        root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc)
+        root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc,
+                         compile_sdk, version_code)
         started = time.time()
         try:
             # Fetching Gradle is part of the attempt: a version that cannot be
@@ -573,7 +653,8 @@ def android_build(p, inputs, outdir):
             if not need or need <= (compile_sdk or target_sdk):
                 break
             compile_sdk = need
-            root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc, compile_sdk)
+            root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc,
+                             compile_sdk, version_code)
             try:
                 r = subprocess.run(cmd, cwd=str(root), env=env, capture_output=True, text=True, timeout=BUILD_TIMEOUT)
             except subprocess.TimeoutExpired:
@@ -594,6 +675,7 @@ def android_build(p, inputs, outdir):
     apks = [a for a in root.glob("**/build/outputs/apk/**/*.apk") if a.is_file()]
     if not apks:
         raise ToolError("the build finished but produced no APK")
+    _remember_version_code(package, version_code)
     want = "release" if release else "debug"
     apks.sort(key=lambda a: (0 if want in a.name else 1, -a.stat().st_size))
     apk = apks[0]
@@ -626,6 +708,7 @@ def android_build(p, inputs, outdir):
                      "toolchain_attempts": attempts,
                      "template_replaced": replaced, "launcher_activity": activity,
                      "gradle": chosen["gradle_from"], "compile_sdk": chosen["compile_sdk"],
+                     "version_code": version_code, "signed": True,
                      "bytes": out.stat().st_size,
                      "build_seconds": chosen["seconds"], "dex_files": len(dexes),
                      "jdk": Path(java).name, "apk_from": str(apk.relative_to(root))}}
