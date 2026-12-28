@@ -1,0 +1,128 @@
+name: tool-install-selftest
+
+# Proves tool_install end to end on the real runner: a pinned commit of a public
+# MIT repository is fetched, installed into a throwaway environment, run once
+# with the network off, and the file the app named is checked before anything is
+# reported as installed. Manual only, no secret, publishes nothing.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: install what the tool needs
+        run: bash runner/install.sh tool_install
+
+      - name: run the install job
+        run: |
+          set -uo pipefail
+          D=/tmp/job-install
+          rm -rf "$D"; mkdir -p "$D/inputs" "$D/out"
+          echo "hello from the sample" > "$D/inputs/in.txt"
+          python3 - "$D" <<'EOF'
+          import json, sys
+          d = sys.argv[1]
+          json.dump({
+              "tool": "tool_install",
+              "params": {
+                  "name": "sample_upper",
+                  "repo": "ahmedelhosiny023/nora-tool-sample",
+                  "commit": "e9b5cbf631afcab33c4c9cfd2f04872001d70c8d",
+                  "entry": "tool.py",
+                  "licence": "MIT",
+                  "deps": [],
+                  "sample": {
+                      "params": {},
+                      "inputs": [{"name": "in.txt"}],
+                      "expect": {"name": "out.txt", "mime": "text/plain", "min_bytes": 5},
+                  },
+                  "limits": {"seconds": 120, "memory_mb": 1024, "disk_mb": 1024},
+              },
+              "inputs": [{"name": "in.txt", "mime": "text/plain", "path": d + "/inputs/in.txt"}],
+          }, open(d + "/manifest.json", "w"))
+          EOF
+          python3 runner/media_job.py --local "$D" 2>&1 | tee "$D/result.log" || true
+          ls -l "$D/out" || true
+
+      - name: a licence that is not allowed must be refused
+        run: |
+          set -uo pipefail
+          D=/tmp/job-refuse
+          rm -rf "$D"; mkdir -p "$D/inputs" "$D/out"
+          echo "hello" > "$D/inputs/in.txt"
+          python3 - "$D" <<'EOF'
+          import json, sys
+          d = sys.argv[1]
+          json.dump({
+              "tool": "tool_install",
+              "params": {"name": "bad_tool", "repo": "ahmedelhosiny023/nora-tool-sample",
+                         "commit": "e9b5cbf631afcab33c4c9cfd2f04872001d70c8d",
+                         "entry": "tool.py", "licence": "GPL-3.0", "deps": [],
+                         "sample": {"params": {}, "inputs": [{"name": "in.txt"}],
+                                    "expect": {"name": "out.txt", "min_bytes": 1}}},
+              "inputs": [{"name": "in.txt", "mime": "text/plain", "path": d + "/inputs/in.txt"}],
+          }, open(d + "/manifest.json", "w"))
+          EOF
+          python3 runner/media_job.py --local "$D" 2>&1 | tee "$D/result.log" || true
+
+      - name: an unpinned dependency must be refused
+        run: |
+          set -uo pipefail
+          D=/tmp/job-unpinned
+          rm -rf "$D"; mkdir -p "$D/inputs" "$D/out"
+          echo "hello" > "$D/inputs/in.txt"
+          python3 - "$D" <<'EOF'
+          import json, sys
+          d = sys.argv[1]
+          json.dump({
+              "tool": "tool_install",
+              "params": {"name": "loose_tool", "repo": "ahmedelhosiny023/nora-tool-sample",
+                         "commit": "e9b5cbf631afcab33c4c9cfd2f04872001d70c8d",
+                         "entry": "tool.py", "licence": "MIT", "deps": ["requests"],
+                         "sample": {"params": {}, "inputs": [{"name": "in.txt"}],
+                                    "expect": {"name": "out.txt", "min_bytes": 1}}},
+              "inputs": [{"name": "in.txt", "mime": "text/plain", "path": d + "/inputs/in.txt"}],
+          }, open(d + "/manifest.json", "w"))
+          EOF
+          python3 runner/media_job.py --local "$D" 2>&1 | tee "$D/result.log" || true
+
+      - name: what came out
+        run: |
+          set -uo pipefail
+          {
+            echo "### tool_install self test"
+            echo
+            echo "| case | result |"
+            echo "|---|---|"
+            if [ -f /tmp/job-install/out/out.txt ]; then
+              echo "| pinned MIT repo, one sample | installed; out.txt says \`$(head -1 /tmp/job-install/out/out.txt)\` |"
+            else
+              echo "| pinned MIT repo, one sample | **failed** |"
+            fi
+            echo "| GPL-3.0 licence | $(grep -m1 '^TOOL ERROR:' /tmp/job-refuse/result.log | sed 's/^TOOL ERROR: //' || echo 'no refusal') |"
+            echo "| unpinned dependency | $(grep -m1 '^TOOL ERROR:' /tmp/job-unpinned/result.log | sed 's/^TOOL ERROR: //' || echo 'no refusal') |"
+            echo
+            AUDIT=$(grep -m1 '^TOOL INSTALLED:' /tmp/job-install/result.log || true)
+            if [ -n "$AUDIT" ]; then
+              echo "audit line the app receives:"
+              echo '```'
+              echo "${AUDIT#TOOL INSTALLED: }"
+              echo '```'
+            fi
+            if [ ! -f /tmp/job-install/out/out.txt ]; then
+              echo "install log tail:"
+              echo '```'
+              tail -25 /tmp/job-install/result.log
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
