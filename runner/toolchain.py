@@ -133,13 +133,13 @@ def latest(refresh=False):
         except Exception:  # noqa: BLE001
             pass
     versions = _shaped(_fetch_latest())
-    versions = _pinned(versions)
     try:
+        # Cache what was read, never a pinned value: a pin is for this run only.
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         CACHE.write_text(json.dumps({"at": time.time(), "versions": versions}), "utf-8")
     except OSError:
         pass
-    return versions
+    return _pinned(versions)
 
 
 def known_good():
@@ -148,8 +148,14 @@ def known_good():
 
 def candidates(refresh=False):
     """Newest first, then the set last known to work, without duplicates."""
+    pinned_gradle = (os.environ.get("NORA_GRADLE") or "").strip()
     out = []
     for v in (latest(refresh), known_good()):
+        v = dict(v)
+        if pinned_gradle:
+            # Gradle is one download for the whole build, so a pinned Gradle
+            # applies to every candidate; NORA_AGP only forces the newest set.
+            v["gradle"] = pinned_gradle
         if v not in out:
             out.append(v)
     return out
