@@ -403,6 +403,16 @@ def _looks_like_app_code_error(log):
     return False
 
 
+def _attempts_message(attempts):
+    """One sentence for the app: the last failure, plus the newer set's if it also failed."""
+    if not attempts:
+        return "the build did not run"
+    message = attempts[-1]["error"]
+    if len(attempts) > 1:
+        return "%s (after a newer toolchain also failed: %s)" % (message, attempts[0]["error"])
+    return message
+
+
 def _failure_message(log, root=None, limit=500):
     """What the compiler said, in the fewest words that still tell him what to fix.
 
@@ -511,9 +521,20 @@ def android_build(p, inputs, outdir):
     # build and say the same thing.
     attempts = []
     chosen = None
+    last = len(toolchain.candidates())
     for i, tc in enumerate(toolchain.candidates()):
         root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc)
-        gradle, gradle_from = _gradle_command(root, tc["gradle"])
+        started = time.time()
+        try:
+            # Fetching Gradle is part of the attempt: a version that cannot be
+            # downloaded is exactly the kind of breakage the fallback is for.
+            gradle, gradle_from = _gradle_command(root, tc["gradle"])
+        except ToolError as e:
+            attempts.append({"toolchain": toolchain.describe(tc), "seconds": int(time.time() - started),
+                             "error": str(e)})
+            if i + 1 >= last:
+                raise ToolError(_attempts_message(attempts))
+            continue
         cmd = gradle + [task, "--no-daemon", "--console=plain",
                         "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8"]
         started = time.time()
@@ -531,11 +552,8 @@ def android_build(p, inputs, outdir):
             break
         message = _failure_message(log, root)
         attempts.append({"toolchain": toolchain.describe(tc), "seconds": took, "error": message})
-        if _looks_like_app_code_error(log) or i + 1 >= len(toolchain.candidates()):
-            if len(attempts) > 1:
-                raise ToolError("%s (after a newer toolchain also failed: %s)"
-                                % (message, attempts[0]["error"]))
-            raise ToolError(message)
+        if _looks_like_app_code_error(log) or i + 1 >= last:
+            raise ToolError(_attempts_message(attempts))
 
     apks = [a for a in root.glob("**/build/outputs/apk/**/*.apk") if a.is_file()]
     if not apks:
