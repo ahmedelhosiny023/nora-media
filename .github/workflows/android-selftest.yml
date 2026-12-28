@@ -185,35 +185,52 @@ jobs:
           set -uo pipefail
           MODE="${{ inputs.mode }}"
           if [ "$MODE" = "update" ]; then
-            APKSIGNER=$(ls "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+            # GitHub runs this step with -e, so every lookup that can come back
+            # empty has to say so itself instead of killing the step.
+            APKSIGNER=""
+            for base in "${ANDROID_HOME:-}" /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
+              [ -n "$base" ] || continue
+              found=$(ls "$base"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)
+              if [ -n "$found" ]; then APKSIGNER="$found"; break; fi
+            done
             {
               echo "### signing: the update path"
               echo
               echo "Two builds with the one persistent key, then a control build with a throwaway key."
               echo
-              echo "| build | key | version code | apk bytes | signing certificate SHA-256 |"
-              echo "|---|---|---|---|---|"
             } >> "$GITHUB_STEP_SUMMARY"
+            if [ -z "$APKSIGNER" ]; then
+              echo "**apksigner was not found, so the certificates could not be read.**" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "| build | key | version code | apk bytes | signing certificate SHA-256 |" >> "$GITHUB_STEP_SUMMARY"
+            echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
             for m in u1 u2 u3; do
-              apk=$(ls /tmp/job-$m/out/*.apk 2>/dev/null | head -1)
+              apk=$(ls /tmp/job-$m/out/*.apk 2>/dev/null | head -1 || true)
               if [ -z "$apk" ]; then
                 echo "| $m | - | - | - | no APK |" >> "$GITHUB_STEP_SUMMARY"
                 continue
               fi
-              cert=$("$APKSIGNER" verify --print-certs "$apk" 2>/dev/null | grep -m1 "SHA-256 digest" | sed "s/.*: //")
-              code=$(grep -o '"version_code": [0-9]*' "/tmp/job-$m/result.log" | tail -1 | grep -o '[0-9]*$')
+              cert=""
+              if [ -n "$APKSIGNER" ]; then
+                cert=$("$APKSIGNER" verify --print-certs "$apk" 2>/dev/null | grep -m1 "SHA-256 digest" | sed "s/.*: //" || true)
+              fi
+              code=$(grep -o '"version_code": [0-9]*' "/tmp/job-$m/result.log" 2>/dev/null | tail -1 | grep -o '[0-9]*$' || true)
               keyname="persistent"; [ "$m" = "u3" ] && keyname="throwaway"
               echo "| $m | $keyname | ${code:--} | $(stat -c %s "$apk") | ${cert:--} |" >> "$GITHUB_STEP_SUMMARY"
             done
-            c1=$("$APKSIGNER" verify --print-certs /tmp/job-u1/out/*.apk 2>/dev/null | grep -m1 "SHA-256 digest" | sed "s/.*: //")
-            c2=$("$APKSIGNER" verify --print-certs /tmp/job-u2/out/*.apk 2>/dev/null | grep -m1 "SHA-256 digest" | sed "s/.*: //")
-            c3=$("$APKSIGNER" verify --print-certs /tmp/job-u3/out/*.apk 2>/dev/null | grep -m1 "SHA-256 digest" | sed "s/.*: //")
+            cert_of() {
+              local apk
+              apk=$(ls /tmp/job-$1/out/*.apk 2>/dev/null | head -1 || true)
+              [ -n "$apk" ] && [ -n "$APKSIGNER" ] || { echo ""; return; }
+              "$APKSIGNER" verify --print-certs "$apk" 2>/dev/null | grep -m1 "SHA-256 digest" | sed "s/.*: //" || true
+            }
+            c1=$(cert_of u1 || true); c2=$(cert_of u2 || true); c3=$(cert_of u3 || true)
             {
               echo
               if [ -n "$c1" ] && [ "$c1" = "$c2" ]; then
                 echo "u1 and u2 carry the same certificate, so Android accepts u2 as an update of u1."
               else
-                echo "**u1 and u2 carry different certificates, which would refuse the update.**"
+                echo "**u1 and u2 did not carry the same certificate, which would refuse the update.**"
               fi
               if [ -n "$c3" ] && [ "$c3" != "$c1" ]; then
                 echo "u3, signed with a throwaway key, carries a different certificate, so Android refuses it as an update."
