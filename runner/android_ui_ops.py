@@ -102,6 +102,16 @@ class NoraScreenshotTest {
 """ % (package, composable)
 
 
+ACTIVITY_CLASS = re.compile(r"class\s+\w+\s*:\s*(?:ComponentActivity|AppCompatActivity|Activity)\b")
+
+
+def _has_activity(sources):
+    for f in sources:
+        if ACTIVITY_CLASS.search(f.read_text("utf-8", errors="replace")):
+            return True
+    return False
+
+
 def _find_composable(sources, wanted):
     """The composable to draw: the one named, or the first one that takes nothing."""
     if wanted:
@@ -164,7 +174,13 @@ def android_screenshots(p, inputs, outdir):
         raise ToolError("that zip has no .kt files, so there is nothing to draw")
     composable = _find_composable(sources, wanted)
     if not composable:
-        raise ToolError("no composable that takes no arguments was found; name one with the composable parameter")
+        # Two different situations, two different sentences: the app shows this
+        # text to him, so it has to say what actually happened.
+        if A._launcher_activity(sources) != ".MainActivity" or _has_activity(sources):
+            raise ToolError("this app draws its screen in an activity rather than a composable, "
+                            "and this tool can only draw composables for now")
+        raise ToolError("no composable that takes no arguments was found in this app; "
+                        "name one with the composable parameter")
 
     activity = A._launcher_activity(sources)
     root = work / "project"
