@@ -251,3 +251,33 @@ def word_to_pdf(p, inputs, outdir):
         out = renamed
     return {"outputs": [{"path": out, "name": out.name, "mime": "application/pdf"}],
             "meta": {"bytes": out.stat().st_size}}
+
+
+@tool("pdf_merge")
+def pdf_merge(p, inputs, outdir):
+    """Several PDFs into one, in the order they were given."""
+    if len(inputs) < 2:
+        raise ToolError("pdf_merge needs at least two PDFs")
+    try:
+        from pypdf import PdfWriter, PdfReader
+    except ImportError:
+        raise ToolError("the PDF library is not installed in this job")
+    writer = PdfWriter()
+    pages = 0
+    for item in inputs:
+        try:
+            reader = PdfReader(item["path"])
+        except Exception:
+            raise ToolError("%s is not a PDF I can open" % item["name"])
+        if reader.is_encrypted:
+            raise ToolError("%s is locked with a password" % item["name"])
+        for page in reader.pages:
+            writer.add_page(page)
+            pages += 1
+    out = outdir / ("merged-%s.pdf" % time.strftime("%Y%m%d-%H%M%S"))
+    with open(out, "wb") as handle:
+        writer.write(handle)
+    if not out.exists() or out.stat().st_size == 0:
+        raise ToolError("the merged PDF came out empty")
+    return {"outputs": [{"path": out, "name": out.name, "mime": "application/pdf"}],
+            "meta": {"files": len(inputs), "pages": pages, "bytes": out.stat().st_size}}

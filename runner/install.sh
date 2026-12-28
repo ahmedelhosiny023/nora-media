@@ -22,6 +22,9 @@ case "$tool" in
     sudo apt-get install -y -qq --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libcairo2
     $PIP -r runner/requirements-docs.txt
     ;;
+  pdf_merge)
+    $PIP -r runner/requirements-docs.txt
+    ;;
   word_to_pdf)
     sudo apt-get update -qq
     sudo apt-get install -y -qq --no-install-recommends libreoffice-writer fonts-dejavu-core
