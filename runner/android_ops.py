@@ -685,6 +685,7 @@ def android_build(p, inputs, outdir):
         # A library can demand a newer compileSdk than the app targets. That is
         # a one-line fix, so do it and build again rather than fall back to
         # older tools for a reason that has nothing to do with the app.
+        platform_missing = None
         for _ in range(3):
             if r.returncode == 0:
                 break
@@ -693,8 +694,11 @@ def android_build(p, inputs, outdir):
                 break
             compile_sdk = need
             if not _ensure_platform(sdk, need):
-                raise ToolError("the newest libraries need compileSdk %d and that platform could not "
-                                "be installed on this runner" % need)
+                # The libraries want an API this runner cannot install. That is a
+                # reason to try the older toolchain, not to fail his build.
+                platform_missing = ("the libraries need compileSdk %d, which this runner "
+                                    "cannot install" % need)
+                break
             root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc,
                              compile_sdk, version_code)
             try:
@@ -705,6 +709,12 @@ def android_build(p, inputs, outdir):
                 raise ToolError("could not start Gradle: %s" % str(e)[:200])
             log = (r.stdout or "") + "\n" + (r.stderr or "")
         took = int(time.time() - started)
+        if platform_missing:
+            attempts.append({"toolchain": toolchain.describe(tc), "seconds": took,
+                             "error": platform_missing})
+            if i + 1 >= last:
+                raise ToolError(_attempts_message(attempts))
+            continue
         if r.returncode == 0:
             chosen = {"tc": tc, "seconds": took, "gradle_from": gradle_from, "compile_sdk": compile_sdk or target_sdk,
                       "source": "newest" if i == 0 else "known-good"}
