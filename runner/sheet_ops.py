@@ -333,7 +333,24 @@ def sheet_edit(p, inputs, outdir):
             row = op.get("row") or op.get("values") or []
             if not isinstance(row, list):
                 raise ToolError("append_row needs row as a list")
-            ws.append([_cell_value(v) for v in row])
+            values = [_cell_value(v) for v in row]
+            totals = _totals_row(ws)
+            if totals:
+                # A stock sheet ends with its totals row. A new item belongs
+                # above it, and the totals have to count it, or the sheet reads
+                # wrong to a person even though every value is there.
+                look = _row_style(ws, totals)
+                ws.insert_rows(totals, 1)
+                for i, v in enumerate(values, start=1):
+                    cell = ws.cell(row=totals, column=i, value=v)
+                    above = ws.cell(row=totals - 1, column=i)
+                    # A price added to a money column should look like money.
+                    if above.number_format and above.number_format != "General":
+                        cell.number_format = above.number_format
+                _recompute_totals(ws, totals + 1)
+                _apply_row_style(ws, totals + 1, look)
+            else:
+                ws.append(values)
             changed += 1
         elif kind in ("format", "style"):
             rng = P.text(op, "range", None, 40).strip().upper()
@@ -376,6 +393,51 @@ def sheet_edit(p, inputs, outdir):
     return {"outputs": [{"path": str(out), "name": out.name,
                          "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}],
             "meta": {"changes": changed, "sheets": wb.sheetnames}}
+
+
+TOTAL_LABELS = {"المجموع", "المجموع الكلي", "total", "totals", "grand total", "sum"}
+
+
+def _row_style(ws, row):
+    """The look of a row, so it survives the shift when a row is inserted."""
+    return [(copy(c.font), copy(c.fill), copy(c.border), copy(c.alignment), c.number_format)
+            for c in ws[row]]
+
+
+def _apply_row_style(ws, row, look):
+    for i, (font, fill, border, alignment, fmt) in enumerate(look, start=1):
+        cell = ws.cell(row=row, column=i)
+        cell.font = font
+        cell.fill = fill
+        cell.border = border
+        cell.alignment = alignment
+        cell.number_format = fmt
+
+
+def _totals_row(ws):
+    """The row number of a totals row at the bottom of the sheet, if there is one."""
+    if ws.max_row < 2:
+        return None
+    first = ws.cell(row=ws.max_row, column=1).value
+    label = str(first or "").strip().lower()
+    return ws.max_row if label in TOTAL_LABELS else None
+
+
+def _recompute_totals(ws, row):
+    """Sum each numeric total from the rows above it, so the total stays true."""
+    for col in range(1, ws.max_column + 1):
+        cell = ws.cell(row=row, column=col)
+        if not isinstance(cell.value, (int, float)) or isinstance(cell.value, bool):
+            continue
+        total = 0
+        seen = False
+        for r in range(2, row):
+            v = ws.cell(row=r, column=col).value
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                total += v
+                seen = True
+        if seen:
+            cell.value = int(total) if float(total).is_integer() else total
 
 
 def _csv_cell(v):
