@@ -68,6 +68,37 @@ def _sdk_root():
     return None
 
 
+def _ensure_platform(sdk, api):
+    """Install the Android platform a bumped compileSdk needs, if it is missing.
+
+    Gradle resolves the compile target when it builds the task graph, so a
+    platform that is not installed shows up as "could not determine the
+    dependencies of task ...", which says nothing about the real cause.
+    """
+    if (Path(sdk) / "platforms" / ("android-%d" % api)).is_dir():
+        return True
+    sdkmanager = None
+    for cand in (Path(sdk) / "cmdline-tools" / "latest" / "bin" / "sdkmanager",
+                 Path(sdk) / "tools" / "bin" / "sdkmanager"):
+        if cand.exists():
+            sdkmanager = str(cand)
+            break
+    if not sdkmanager:
+        found = shutil.which("sdkmanager")
+        sdkmanager = found
+    if not sdkmanager:
+        return False
+    env = dict(os.environ)
+    env["ANDROID_HOME"] = sdk
+    env["ANDROID_SDK_ROOT"] = sdk
+    try:
+        r = subprocess.run([sdkmanager, "--install", "platforms;android-%d" % api],
+                           input="y\n" * 20, capture_output=True, text=True, timeout=600, env=env)
+    except Exception:  # noqa: BLE001
+        return False
+    return r.returncode == 0 and (Path(sdk) / "platforms" / ("android-%d" % api)).is_dir()
+
+
 def _unzip(src, dest):
     """Unpack with the two guards that matter: no paths outside dest, no zip bombs."""
     total = 0
@@ -528,6 +559,14 @@ def _failure_message(log, root=None, limit=500):
                 break
     if not errors:
         errors = [l.strip() for l in lines[-4:] if l.strip()]
+    # Gradle's first line often only names the task; the cause underneath is
+    # what actually tells him what to fix.
+    if len(errors) < 2:
+        for line in lines:
+            if line.strip().startswith("Caused by:"):
+                errors.append(line.strip())
+                if len(errors) >= 2:
+                    break
     task = (failed[-1].lstrip(":") if failed else "")
     msg = (task + " failed: " if task else "the build failed: ") + " | ".join(errors[:4])
     # The paths are the scaffold's own, and he never sees that layout: leave the
@@ -653,6 +692,9 @@ def android_build(p, inputs, outdir):
             if not need or need <= (compile_sdk or target_sdk):
                 break
             compile_sdk = need
+            if not _ensure_platform(sdk, need):
+                raise ToolError("the newest libraries need compileSdk %d and that platform could not "
+                                "be installed on this runner" % need)
             root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc,
                              compile_sdk, version_code)
             try:
