@@ -272,8 +272,9 @@ jobs:
               if os.path.isdir(d):
                   log = open(os.path.join(d, "result.log")).read()
                   for line in log.splitlines():
-                      if line.startswith("TOOL ERROR:"):
-                          errors.append("%s: %s" % (m, line[len("TOOL ERROR:"):].strip()))
+                      for tag in ("TOOL ERROR:", "UNEXPECTED ERROR:"):
+                          if line.startswith(tag):
+                              errors.append("%s: %s" % (m, line.strip()))
           if errors:
               print()
               for e in errors:
