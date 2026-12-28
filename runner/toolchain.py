@@ -11,6 +11,7 @@ Prereleases are never chosen: an alpha of the Android plugin is not a thing to
 put under someone's app.
 """
 import json
+import os
 import re
 import time
 import urllib.request
@@ -107,16 +108,32 @@ def _shaped(versions):
     return out
 
 
+def _pinned(versions):
+    """A version pinned by environment, for an operator or for a test.
+
+    NORA_AGP and NORA_GRADLE exist so a specific pair can be forced without a
+    code change: to hold a known-good set while a newer one is investigated, or
+    to prove the fallback path. Anything set here wins over what was read.
+    """
+    out = dict(versions)
+    if os.environ.get("NORA_AGP"):
+        out["agp"] = os.environ["NORA_AGP"].strip()
+    if os.environ.get("NORA_GRADLE"):
+        out["gradle"] = os.environ["NORA_GRADLE"].strip()
+    return _shaped(out) if out.get("agp") else out
+
+
 def latest(refresh=False):
     """The newest stable set, cached for a day so a build does not wait on it."""
     if not refresh and CACHE.exists():
         try:
             data = json.loads(CACHE.read_text("utf-8"))
             if time.time() - data.get("at", 0) < CACHE_SECONDS:
-                return data["versions"]
+                return _pinned(data["versions"])
         except Exception:  # noqa: BLE001
             pass
     versions = _shaped(_fetch_latest())
+    versions = _pinned(versions)
     try:
         CACHE.parent.mkdir(parents=True, exist_ok=True)
         CACHE.write_text(json.dumps({"at": time.time(), "versions": versions}), "utf-8")
