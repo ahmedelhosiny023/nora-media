@@ -448,10 +448,16 @@ def android_build(p, inputs, outdir):
     if not sdk:
         raise ToolError("the Android SDK is not installed in this job")
 
-    work = outdir.parent / "android-work"
+    # Every path handed to Gradle must be absolute: Gradle runs with its working
+    # directory inside the scaffolded project, so a relative one lands somewhere
+    # that does not exist. media_job.py passes a relative outdir in a real job.
+    outdir = Path(outdir).resolve()
+    work = (outdir.parent / "android-work").resolve()
     if work.exists():
         shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
+    android_user_home = work / ".android"
+    android_user_home.mkdir(parents=True, exist_ok=True)
     unpacked = work / "input"
     unpacked.mkdir(parents=True, exist_ok=True)
     _unzip(src, unpacked)
@@ -471,7 +477,7 @@ def android_build(p, inputs, outdir):
         "ANDROID_HOME": sdk,
         "ANDROID_SDK_ROOT": sdk,
         "GRADLE_USER_HOME": env.get("GRADLE_USER_HOME") or str(Path.home() / ".gradle"),
-        "ANDROID_USER_HOME": str(work / ".android"),
+        "ANDROID_USER_HOME": str(android_user_home),
         "TERM": "dumb",
     })
     if release:
