@@ -22,6 +22,7 @@ on:
           - release
           - compare
           - broken
+          - shots
 
 jobs:
   build:
@@ -103,6 +104,7 @@ jobs:
           case "$MODE" in
             compare) RUNS="debug release" ;;
             release) RUNS="release" ;;
+            shots) RUNS="shots" ;;
             *) RUNS="debug" ;;
           esac
           for m in $RUNS; do
@@ -112,10 +114,14 @@ jobs:
             python3 - "$D" "$m" <<'EOF'
           import json, sys
           d, mode = sys.argv[1], sys.argv[2]
+          tool = "android_screenshots" if mode == "shots" else "android_build"
+          params = {"package": "com.example.minimal", "app_name": "Minimal",
+                    "min_sdk": 24, "target_sdk": 35}
+          if mode != "shots":
+              params["mode"] = mode
           json.dump({
-              "tool": "android_build",
-              "params": {"package": "com.example.minimal", "app_name": "Minimal",
-                         "min_sdk": 24, "target_sdk": 35, "mode": mode},
+              "tool": tool,
+              "params": params,
               "inputs": [{"name": "app.zip", "mime": "application/zip",
                           "path": d + "/inputs/app.zip"}],
           }, open(d + "/manifest.json", "w"))
@@ -146,6 +152,57 @@ jobs:
               echo "the error text did not carry the compiler's words" >&2
               exit 1
             fi
+            exit 0
+          fi
+
+          if [ "$MODE" = "shots" ]; then
+            python3 - /tmp >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, os, struct, sys, zlib
+          base = sys.argv[1]
+          d = os.path.join(base, "job-shots")
+          log = open(os.path.join(d, "result.log")).read()
+          meta = {}
+          for i in range(len(log) - 1, -1, -1):
+              if log[i] == "{":
+                  try:
+                      meta = json.loads(log[i:]).get("meta") or {}
+                      break
+                  except Exception:
+                      continue
+          out = os.path.join(d, "out")
+          shots = sorted(f for f in os.listdir(out) if f.endswith(".png")) if os.path.isdir(out) else []
+          print("### android_screenshots self test")
+          print()
+          print("- composable drawn: `%s`" % meta.get("composable"))
+          print("- device: %s" % meta.get("device"))
+          print("- build seconds: %s" % meta.get("build_seconds"))
+          print("- images: %d" % len(shots))
+          print()
+          print("| file | bytes | size | distinct colours |")
+          print("|---|---|---|---|")
+          for name in shots:
+              raw = open(os.path.join(out, name), "rb").read()
+              w, h = struct.unpack(">II", raw[16:24])
+              # inflate the pixel data and sample it: a blank render has one colour
+              idat = b""
+              pos = 8
+              while pos < len(raw):
+                  length = struct.unpack(">I", raw[pos:pos + 4])[0]
+                  kind = raw[pos + 4:pos + 8]
+                  if kind == b"IDAT":
+                      idat += raw[pos + 8:pos + 8 + length]
+                  pos += 12 + length
+              try:
+                  pixels = zlib.decompress(idat)
+                  colours = len({pixels[i:i + 4] for i in range(0, len(pixels) - 4, 4 * 97)})
+              except Exception:
+                  colours = -1
+              print("| `%s` | %d | %dx%d | %d |" % (name, len(raw), w, h, colours))
+          print()
+          print("_Drawn off-device with layoutlib: the layout the app lays out, without a device. "
+                "Device-only things are not in the picture._")
+          EOF
+            cat "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
