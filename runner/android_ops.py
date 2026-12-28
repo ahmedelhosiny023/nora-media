@@ -124,7 +124,34 @@ def _root_build_kts():
 """ % (AGP_VERSION, KOTLIN_VERSION, KOTLIN_VERSION)
 
 
-def _app_build_kts(min_sdk, target_sdk, package):
+def _app_build_kts(min_sdk, target_sdk, package, release):
+    signing = ""
+    build_type = """    buildTypes {
+        release { isMinifyEnabled = false }
+    }
+"""
+    if release:
+        signing = """
+    signingConfigs {
+        create("personal") {
+            // A key this runner generated for personal use. Not a store key:
+            // it exists so the APK installs on a phone, nothing more.
+            storeFile = file(System.getenv("NORA_KEYSTORE") ?: "")
+            storePassword = System.getenv("NORA_KEYSTORE_PASS")
+            keyAlias = "nora"
+            keyPassword = System.getenv("NORA_KEYSTORE_PASS")
+        }
+    }
+"""
+        build_type = """    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("personal")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+"""
     return """plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -134,7 +161,7 @@ def _app_build_kts(min_sdk, target_sdk, package):
 android {
     namespace = "%s"
     compileSdk = %d
-
+%s
     defaultConfig {
         applicationId = "%s"
         minSdk = %d
@@ -143,10 +170,7 @@ android {
         versionName = "1.0"
     }
 
-    buildTypes {
-        release { isMinifyEnabled = false }
-    }
-
+%s
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -163,7 +187,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
 }
-""" % (package, target_sdk, package, min_sdk, target_sdk, COMPOSE_BOM)
+""" % (package, target_sdk, signing, package, min_sdk, target_sdk, build_type, COMPOSE_BOM)
 
 
 def _manifest_xml(package, app_name, activity=".MainActivity"):
@@ -252,7 +276,7 @@ def _place_app(tree, main_dir, package):
             shutil.copy2(f, dest_dir / f.name)
 
 
-def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".MainActivity"):
+def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".MainActivity", release=False):
     root = work / "project"
     if root.exists():
         shutil.rmtree(root, ignore_errors=True)
@@ -260,11 +284,14 @@ def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".Mai
     main_dir.mkdir(parents=True, exist_ok=True)
     (root / "settings.gradle.kts").write_text(_settings_kts(), "utf-8")
     (root / "build.gradle.kts").write_text(_root_build_kts(), "utf-8")
-    (root / "gradle.properties").write_text(
-        "org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\n"
-        "android.useAndroidX=true\n"
-        "kotlin.code.style=official\n", "utf-8")
-    (root / "app" / "build.gradle.kts").write_text(_app_build_kts(min_sdk, target_sdk, package), "utf-8")
+    props = ("org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8\n"
+             "android.useAndroidX=true\n"
+             "kotlin.code.style=official\n")
+    if release:
+        props += "android.enableR8.fullMode=true\n"
+    (root / "gradle.properties").write_text(props, "utf-8")
+    (root / "app" / "build.gradle.kts").write_text(_app_build_kts(min_sdk, target_sdk, package, release), "utf-8")
+    (root / "app" / "proguard-rules.pro").write_text("# No extra rules: Compose and AndroidX ship their own.\n", "utf-8")
     _place_app(tree, main_dir, package)
     if not (main_dir / "AndroidManifest.xml").exists():
         (main_dir / "AndroidManifest.xml").write_text(_manifest_xml(package, app_name, activity), "utf-8")
@@ -272,6 +299,41 @@ def _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity=".Mai
 
 
 # ---- gradle -----------------------------------------------------------------
+
+KEYSTORE_PASS = "nora-personal-use"
+
+
+def _ensure_keystore():
+    """A personal-use signing key, made once and kept between runs.
+
+    Kept rather than made fresh each time so a later build installs over an
+    earlier one on the same phone: Android refuses an update signed with a
+    different key. It lives with the other caches, so the workflow's cache
+    step keeps it. It is not a store key and there is no store upload.
+    """
+    path = Path.home() / ".cache" / "nora-media" / "android" / "personal.p12"
+    if path.exists():
+        return str(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    keytool = shutil.which("keytool")
+    if not keytool:
+        home = _java_home()
+        if home:
+            keytool = str(Path(home, "bin", "keytool"))
+    if not keytool or not Path(keytool).exists():
+        raise ToolError("no keytool on this runner, so a release build cannot be signed")
+    cmd = [keytool, "-genkeypair", "-noprompt", "-storetype", "PKCS12",
+           "-keystore", str(path), "-alias", "nora", "-keyalg", "RSA", "-keysize", "2048",
+           "-validity", "10000", "-storepass", KEYSTORE_PASS, "-keypass", KEYSTORE_PASS,
+           "-dname", "CN=Nora personal use, O=Nora, C=EG"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except Exception as e:  # noqa: BLE001
+        raise ToolError("could not make a signing key: %s" % str(e)[:200])
+    if r.returncode != 0 or not path.exists():
+        raise ToolError("could not make a signing key: %s" % ((r.stderr or "").strip()[:200]))
+    return str(path)
+
 
 def _gradle_home():
     """A pinned Gradle, downloaded once and cached between runs.
@@ -370,9 +432,9 @@ def android_build(p, inputs, outdir):
     target_sdk = int(P.num(p, "target_sdk", default=35, lo=24, hi=36, integer=True))
     if target_sdk < min_sdk:
         raise ToolError("target_sdk cannot be lower than min_sdk")
-    asked = P.text(p, "task", "assembleDebug", 40) or "assembleDebug"
-    if asked != "assembleDebug":
-        raise ToolError("this tool builds debug APKs only; there is no release task")
+    mode = P.choice(p, "mode", ["debug", "release"], "debug")
+    release = mode == "release"
+    task = "assembleRelease" if release else "assembleDebug"
 
     src = Path(inputs[0]["path"])
     if not zipfile.is_zipfile(src):
@@ -399,7 +461,7 @@ def android_build(p, inputs, outdir):
         raise ToolError("that zip has no .kt or .java files, so there is nothing to build")
     replaced = sorted({p.name for p in tree.rglob("*") if p.is_file() and p.name in TEMPLATE_OWNED})
     activity = _launcher_activity(sources)
-    root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity)
+    root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release)
     gradle, gradle_from = _gradle_command(root)
 
     env = dict(os.environ)
@@ -411,7 +473,10 @@ def android_build(p, inputs, outdir):
         "ANDROID_USER_HOME": str(work / ".android"),
         "TERM": "dumb",
     })
-    cmd = gradle + ["assembleDebug", "--no-daemon", "--console=plain",
+    if release:
+        env["NORA_KEYSTORE"] = _ensure_keystore()
+        env["NORA_KEYSTORE_PASS"] = KEYSTORE_PASS
+    cmd = gradle + [task, "--no-daemon", "--console=plain",
                     "-Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8"]
     started = time.time()
     try:
@@ -428,7 +493,8 @@ def android_build(p, inputs, outdir):
     apks = [a for a in root.glob("**/build/outputs/apk/**/*.apk") if a.is_file()]
     if not apks:
         raise ToolError("the build finished but produced no APK")
-    apks.sort(key=lambda a: (0 if "debug" in a.name else 1, -a.stat().st_size))
+    want = "release" if release else "debug"
+    apks.sort(key=lambda a: (0 if want in a.name else 1, -a.stat().st_size))
     apk = apks[0]
 
     # An APK is a zip; if it opens and holds the two things every APK holds,
@@ -449,7 +515,11 @@ def android_build(p, inputs, outdir):
     return {"outputs": [{"path": out, "name": out.name,
                          "mime": "application/vnd.android.package-archive"}],
             "meta": {"package": package, "app_name": app_name, "min_sdk": min_sdk,
-                     "target_sdk": target_sdk, "scaffolded": True,
+                     "target_sdk": target_sdk, "mode": mode,
+                     "minified": bool(release), "shrunk": bool(release),
+                     "signing": ("a key this runner generated for personal use, not a store key"
+                                 if release else "debug key, installs on a phone"),
+                     "scaffolded": True,
                      "template_replaced": replaced, "launcher_activity": activity,
                      "gradle": gradle_from, "bytes": out.stat().st_size,
                      "build_seconds": took, "dex_files": len(dexes),
