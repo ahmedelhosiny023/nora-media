@@ -23,6 +23,8 @@ on:
           - compare
           - broken
           - shots
+          - forced-fallback
+          - forced-fail
 
 jobs:
   build:
@@ -98,6 +100,9 @@ jobs:
           find "$A" -type f | sort
 
       - name: build
+        env:
+          NORA_AGP: ${{ (inputs.mode == 'forced-fallback' || inputs.mode == 'forced-fail') && '99.9.9' || '' }}
+          NORA_GRADLE: ${{ inputs.mode == 'forced-fail' && '99.9.9' || '' }}
         run: |
           set -uo pipefail
           MODE="${{ inputs.mode }}"
@@ -105,6 +110,7 @@ jobs:
             compare) RUNS="debug release" ;;
             release) RUNS="release" ;;
             shots) RUNS="shots" ;;
+            forced-fallback|forced-fail) RUNS="debug" ;;
             *) RUNS="debug" ;;
           esac
           for m in $RUNS; do
