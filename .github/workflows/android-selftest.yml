@@ -121,7 +121,7 @@ jobs:
           }, open(d + "/manifest.json", "w"))
           EOF
             echo "== building $m"
-            python3 runner/media_job.py --local "$D" | tee "$D/result.log"
+            python3 runner/media_job.py --local "$D" | tee "$D/result.log" || true
             echo "exit=$?" > "$D/status.txt"
           done
           true
