@@ -27,6 +27,10 @@ jobs:
       - name: fixtures
         run: |
           set -uo pipefail
+          # The runner image has no ffmpeg of its own; install.sh is the one
+          # place that knows how this project gets one.
+          bash runner/install.sh video_cut
+          ffmpeg -version | head -1
           mkdir -p /tmp/fx
           # a 5 second clip with sound, and a still
           ffmpeg -v error -y -f lavfi -i testsrc=size=640x360:rate=25:duration=5 \
