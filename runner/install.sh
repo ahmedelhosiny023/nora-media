@@ -38,6 +38,28 @@ case "$tool" in
     test -d /usr/local/lib/android/sdk || { echo "no Android SDK on this runner image" >&2; exit 1; }
     java -version
     ;;
+  video_motion)
+    # HyperFrames needs Node 22 (the image ships 20) and a headless Chrome. Both
+    # go under the cached folder so only the first job pays for them.
+    CACHE="$HOME/.cache/nora-media"
+    NODE="$CACHE/node22"
+    if [ ! -x "$NODE/bin/node" ]; then
+      V=22.20.0
+      mkdir -p "$NODE"
+      curl -fsSL --retry 3 -o /tmp/node22.tar.xz \
+        "https://nodejs.org/dist/v$V/node-v$V-linux-x64.tar.xz"
+      tar -xJf /tmp/node22.tar.xz -C "$NODE" --strip-components=1
+      rm -f /tmp/node22.tar.xz
+    fi
+    export PATH="$NODE/bin:$PATH"
+    node --version
+    HF="$CACHE/hyperframes"
+    if [ ! -x "$HF/node_modules/.bin/hyperframes" ]; then
+      mkdir -p "$HF"
+      ( cd "$HF" && npm init -y >/dev/null 2>&1 && npm install --no-audit --no-fund hyperframes@0.10.80 )
+    fi
+    "$HF/node_modules/.bin/hyperframes" browser ensure
+    ;;
   sheet_write|sheet_edit|sheet_read)
     # openpyxl is pure Python and small; no LibreOffice needed for .xlsx itself.
     $PIP openpyxl==3.1.5
