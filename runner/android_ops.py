@@ -120,7 +120,7 @@ def _root_build_kts(tc):
     lines = ['plugins {', '    id("com.android.application") version "%s" apply false' % tc["agp"]]
     if tc.get("kotlin_plugin", True):
         lines.append('    id("org.jetbrains.kotlin.android") version "%s" apply false' % tc["kotlin"])
-        lines.append('    id("org.jetbrains.kotlin.plugin.compose") version "%s" apply false' % tc["kotlin"])
+    lines.append('    id("org.jetbrains.kotlin.plugin.compose") version "%s" apply false' % tc["kotlin"])
     lines.append("}")
     return "\n".join(lines) + "\n"
 
@@ -160,7 +160,10 @@ def _app_build_kts(min_sdk, target_sdk, package, release, tc):
     plugins = ['    id("com.android.application")']
     if tc.get("kotlin_plugin", True):
         plugins.append('    id("org.jetbrains.kotlin.android")')
-        plugins.append('    id("org.jetbrains.kotlin.plugin.compose")')
+    # The Compose compiler is a Kotlin Gradle plugin of its own, and Kotlin 2
+    # refuses buildFeatures.compose without it. The Android plugin 9 brings
+    # Kotlin with it but not this plugin, so it is applied for both.
+    plugins.append('    id("org.jetbrains.kotlin.plugin.compose")')
     return """plugins {
 %s
 }
