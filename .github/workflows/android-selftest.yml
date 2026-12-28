@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: good, release, compare, broken, shots, forced-fallback, forced-fail
+        description: good, release, compare, broken, shots, update, forced-fallback, forced-fail
         required: false
         default: good
         type: choice
@@ -23,6 +23,7 @@ on:
           - compare
           - broken
           - shots
+          - update
           - forced-fallback
           - forced-fail
 
@@ -106,9 +107,46 @@ jobs:
           # fail and the app sees the combined sentence.
           NORA_AGP: ${{ inputs.mode == 'forced-fallback' && '99.9.9' || '' }}
           NORA_GRADLE: ${{ inputs.mode == 'forced-fail' && '99.9.9' || '' }}
+          # The one signing key every build uses, so a later build installs over
+          # an earlier one. Never printed.
+          NORA_KEYSTORE_B64: ${{ secrets.NORA_KEYSTORE_B64 }}
+          NORA_KEYSTORE_PASS: ${{ secrets.NORA_KEYSTORE_PASS }}
         run: |
           set -uo pipefail
           MODE="${{ inputs.mode }}"
+          # Every build needs a version code higher than the last one, and the
+          # record lives between runs, so the run number makes it unique.
+          CODE=$((1000 + ${GITHUB_RUN_NUMBER:-0} * 10))
+          if [ "$MODE" = "update" ]; then
+            for spec in "u1:0" "u2:0" "u3:1"; do
+              m=${spec%%:*}
+              throw=${spec##*:}
+              CODE=$((CODE + 1))
+              D=/tmp/job-$m
+              rm -rf "$D"; mkdir -p "$D/inputs" "$D/out"
+              (cd /tmp/app && zip -qr "$D/inputs/app.zip" .)
+              python3 - "$D" "$CODE" <<'EOF'
+          import json, sys
+          d, code = sys.argv[1], int(sys.argv[2])
+          json.dump({
+              "tool": "android_build",
+              "params": {"package": "com.example.minimal", "app_name": "Minimal",
+                         "min_sdk": 24, "target_sdk": 35, "version_code": code},
+              "inputs": [{"name": "app.zip", "mime": "application/zip",
+                          "path": d + "/inputs/app.zip"}],
+          }, open(d + "/manifest.json", "w"))
+          EOF
+              if [ "$throw" = "1" ]; then
+                echo "== building $m with a throwaway key"
+                NORA_THROWAWAY_KEY=1 python3 runner/media_job.py --local "$D" | tee "$D/result.log" || true
+              else
+                echo "== building $m with the persistent key"
+                python3 runner/media_job.py --local "$D" | tee "$D/result.log" || true
+              fi
+            done
+            true
+            exit 0
+          fi
           case "$MODE" in
             compare) RUNS="debug release" ;;
             release) RUNS="release" ;;
@@ -120,14 +158,15 @@ jobs:
             D=/tmp/job-$m
             rm -rf "$D"; mkdir -p "$D/inputs" "$D/out"
             (cd /tmp/app && zip -qr "$D/inputs/app.zip" .)
-            python3 - "$D" "$m" <<'EOF'
+            python3 - "$D" "$m" "$CODE" <<'EOF'
           import json, sys
-          d, mode = sys.argv[1], sys.argv[2]
+          d, mode, code = sys.argv[1], sys.argv[2], int(sys.argv[3])
           tool = "android_screenshots" if mode == "shots" else "android_build"
           params = {"package": "com.example.minimal", "app_name": "Minimal",
                     "min_sdk": 24, "target_sdk": 35}
           if mode != "shots":
               params["mode"] = mode
+              params["version_code"] = code
           json.dump({
               "tool": tool,
               "params": params,
@@ -145,6 +184,49 @@ jobs:
         run: |
           set -uo pipefail
           MODE="${{ inputs.mode }}"
+          if [ "$MODE" = "update" ]; then
+            APKSIGNER=$(ls "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+            {
+              echo "### signing: the update path"
+              echo
+              echo "Two builds with the one persistent key, then a control build with a throwaway key."
+              echo
+              echo "| build | key | version code | apk bytes | signing certificate SHA-256 |"
+              echo "|---|---|---|---|---|"
+            } >> "$GITHUB_STEP_SUMMARY"
+            for m in u1 u2 u3; do
+              apk=$(ls /tmp/job-$m/out/*.apk 2>/dev/null | head -1)
+              if [ -z "$apk" ]; then
+                echo "| $m | - | - | - | no APK |" >> "$GITHUB_STEP_SUMMARY"
+                continue
+              fi
+              cert=$("$APKSIGNER" verify --print-certs "$apk" 2>/dev/null | grep -m1 "SHA-256 digest" | sed "s/.*: //")
+              code=$(grep -o '"version_code": [0-9]*' "/tmp/job-$m/result.log" | tail -1 | grep -o '[0-9]*$')
+              keyname="persistent"; [ "$m" = "u3" ] && keyname="throwaway"
+              echo "| $m | $keyname | ${code:--} | $(stat -c %s "$apk") | ${cert:--} |" >> "$GITHUB_STEP_SUMMARY"
+            done
+            c1=$("$APKSIGNER" verify --print-certs /tmp/job-u1/out/*.apk 2>/dev/null | grep -m1 "SHA-256 digest" | sed "s/.*: //")
+            c2=$("$APKSIGNER" verify --print-certs /tmp/job-u2/out/*.apk 2>/dev/null | grep -m1 "SHA-256 digest" | sed "s/.*: //")
+            c3=$("$APKSIGNER" verify --print-certs /tmp/job-u3/out/*.apk 2>/dev/null | grep -m1 "SHA-256 digest" | sed "s/.*: //")
+            {
+              echo
+              if [ -n "$c1" ] && [ "$c1" = "$c2" ]; then
+                echo "u1 and u2 carry the same certificate, so Android accepts u2 as an update of u1."
+              else
+                echo "**u1 and u2 carry different certificates, which would refuse the update.**"
+              fi
+              if [ -n "$c3" ] && [ "$c3" != "$c1" ]; then
+                echo "u3, signed with a throwaway key, carries a different certificate, so Android refuses it as an update."
+              else
+                echo "**u3 did not carry a different certificate; the control proves nothing.**"
+              fi
+              echo
+              echo "_Installing over an older build needs a phone; what is proven here is the certificate identity Android checks._"
+            } >> "$GITHUB_STEP_SUMMARY"
+            cat "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
           if [ "$MODE" = "broken" ]; then
             ERROR=$(grep -m1 "^TOOL ERROR:" /tmp/job-debug/result.log || true)
             {
