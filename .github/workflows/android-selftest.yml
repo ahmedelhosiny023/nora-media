@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: good, release, compare or broken
+        description: good, release, compare, broken, shots, forced-fallback, forced-fail
         required: false
         default: good
         type: choice
@@ -101,7 +101,10 @@ jobs:
 
       - name: build
         env:
-          NORA_AGP: ${{ (inputs.mode == 'forced-fallback' || inputs.mode == 'forced-fail') && '99.9.9' || '' }}
+          # forced-fallback breaks the newest AGP only, so the known-good set has to
+          # carry the build. forced-fail breaks Gradle for every candidate, so both
+          # fail and the app sees the combined sentence.
+          NORA_AGP: ${{ inputs.mode == 'forced-fallback' && '99.9.9' || '' }}
           NORA_GRADLE: ${{ inputs.mode == 'forced-fail' && '99.9.9' || '' }}
         run: |
           set -uo pipefail
@@ -285,6 +288,12 @@ jobs:
               print()
               for e in errors:
                   print("**%s**" % e)
+          for m in ("debug", "release"):
+              if m not in runs:
+                  continue
+              earlier = (runs[m][0].get("toolchain_attempts") or [])[:-1]
+              for a in earlier:
+                  print("**%s: an earlier toolchain failed in %s s: %s**" % (m, a.get("seconds"), a.get("error")))
           if "debug" in runs and "release" in runs:
               d_size = runs["debug"][1]
               r_size = runs["release"][1]
