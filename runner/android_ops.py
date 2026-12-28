@@ -446,11 +446,10 @@ def _version_code(p, package):
     code = P.opt_num(p, "version_code", lo=1, hi=2100000000, integer=True)
     last = _last_version_code(package)
     if code is None:
-        if last is not None:
-            raise ToolError("this app was last built as version %d, so this build needs a version_code "
-                            "higher than that or the phone will refuse the update" % last)
-        raise ToolError("missing parameter: version_code. Android only installs an update with a "
-                        "higher version code, so every build needs one")
+        # No code sent: take the next one after the last build of this package.
+        # That keeps a build working without the app having to remember, and it
+        # still never repeats or goes backwards.
+        return (last + 1) if last is not None else 1
     if last is not None and int(code) <= last:
         raise ToolError("version_code %d is not higher than %d, the last version built for %s, "
                         "so the phone would refuse the update" % (int(code), last, package))
