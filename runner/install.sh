@@ -4,6 +4,13 @@
 set -euo pipefail
 tool="${1:-}"
 PIP="python -m pip install --disable-pip-version-check --no-input"
+
+# ffmpeg is not on every runner image, and nearly every media tool needs it
+# (and ffprobe, which comes with it). Check rather than assume.
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq --no-install-recommends ffmpeg
+fi
 case "$tool" in
   image_cutout)
     $PIP -r runner/requirements-image.txt
