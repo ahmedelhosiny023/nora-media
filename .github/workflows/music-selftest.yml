@@ -51,9 +51,10 @@ jobs:
           curl -fsSL --retry 3 https://github.com/ACE-Music/ACE-Music-V1-Flash/releases/latest/download/install.sh \
             -o /tmp/install-ace.sh || { echo "could not download the installer" | tee -a /tmp/ace-install.log; }
           echo "--- installer size: $(stat -c %s /tmp/install-ace.sh) bytes"
-          # Never let a failure skip the log: -e would abort before the tail.
+          # The automatic path wants an NVIDIA GPU; ACEMUSIC_AUTO_CONFIG=0 hands
+          # the choices back so a CPU machine can be prepared by hand.
           RC=0
-          timeout 2400 sh /tmp/install-ace.sh --prefix "$PREFIX" > /tmp/ace-install.log 2>&1 || RC=$?
+          ACEMUSIC_AUTO_CONFIG=0 timeout 2400 sh /tmp/install-ace.sh --prefix "$PREFIX" > /tmp/ace-install.log 2>&1 || RC=$?
           END=$(date +%s)
           echo "install_exit=$RC install_seconds=$((END - START))" | tee /tmp/ace-install-summary.txt
           tail -40 /tmp/ace-install.log || true
@@ -85,9 +86,17 @@ jobs:
             exit 0
           fi
           START=$(date +%s)
+          {
+            echo "--- acemusic --version"
+            "$ACEMUSIC" --version 2>&1 || true
+            echo "--- acemusic hardware"
+            timeout 120 "$ACEMUSIC" hardware 2>&1 || true
+            echo "--- acemusic setup --help"
+            "$ACEMUSIC" setup --help 2>&1 || true
+          } | tee /tmp/ace-probe.log
           RC=0
           timeout 1800 "$ACEMUSIC" run "warm cinematic instrumental, slow strings and soft piano, no vocals" \
-            --instrumental --duration "${{ inputs.seconds }}" --backend cpp \
+            --duration "${{ inputs.seconds }}" \
             -o /tmp/clip.flac > /tmp/ace-gen.log 2>&1 || RC=$?
           END=$(date +%s)
           echo "gen_exit=$RC gen_seconds=$((END - START))" | tee /tmp/gen-summary.txt
