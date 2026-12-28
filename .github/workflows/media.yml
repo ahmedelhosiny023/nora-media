@@ -64,6 +64,10 @@ jobs:
           JOB_ID: ${{ inputs.job_id }}
           TOOL: ${{ inputs.tool }}
           MEDIA_HOOK_KEY: ${{ secrets.MEDIA_HOOK_KEY }}
+          # The one signing key every APK is signed with, so a later build
+          # installs over an earlier one. Never printed, never in the repo.
+          NORA_KEYSTORE_B64: ${{ secrets.NORA_KEYSTORE_B64 }}
+          NORA_KEYSTORE_PASS: ${{ secrets.NORA_KEYSTORE_PASS }}
           WORKER_URL: ${{ vars.WORKER_URL }}
           OMP_NUM_THREADS: '4'
           TOKENIZERS_PARALLELISM: 'false'
