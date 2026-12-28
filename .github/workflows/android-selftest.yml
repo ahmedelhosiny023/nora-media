@@ -289,6 +289,18 @@ jobs:
               for e in errors:
                   print("**%s**" % e)
           for m in ("debug", "release"):
+              d = os.path.join(base, "job-" + m)
+              if not os.path.isdir(d):
+                  continue
+              for line in open(os.path.join(d, "result.log")):
+                  if line.startswith("FULL ERROR:"):
+                      print()
+                      print("the whole error from the job log, %s:" % m)
+                      print()
+                      print("```")
+                      print(line[len("FULL ERROR: "):].strip()[:1500])
+                      print("```")
+          for m in ("debug", "release"):
               if m not in runs:
                   continue
               meta = runs[m][0]
