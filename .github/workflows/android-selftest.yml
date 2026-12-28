@@ -238,7 +238,9 @@ jobs:
                   runs[m] = read(d)
           for label, key in (("apk bytes", "size"), ("zip entries", "entries"),
                              ("classes.dex files", "dex"), ("build seconds", "seconds"),
-                             ("minified", "minified"), ("signing", "signing")):
+                             ("minified", "minified"), ("signing", "signing"),
+                             ("toolchain", "toolchain"), ("toolchain source", "tc_source"),
+                             ("toolchain attempts", "tc_attempts")):
               cells = []
               for m in ("debug", "release"):
                   if m not in runs:
@@ -255,6 +257,12 @@ jobs:
                       cells.append(str(meta.get("build_seconds")))
                   elif key == "minified":
                       cells.append(str(meta.get("minified")))
+                  elif key == "toolchain":
+                      cells.append(str(meta.get("toolchain")))
+                  elif key == "tc_source":
+                      cells.append(str(meta.get("toolchain_source")))
+                  elif key == "tc_attempts":
+                      cells.append(str(len(meta.get("toolchain_attempts") or [])))
                   else:
                       cells.append(str(meta.get("signing")))
               print("| %s | %s | %s |" % (label, cells[0], cells[1]))
