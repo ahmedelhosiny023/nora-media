@@ -23,7 +23,9 @@ case "$tool" in
     $PIP -r runner/requirements-docs.txt
     ;;
   pdf_merge)
-    $PIP -r runner/requirements-docs.txt
+    # Merging needs only pypdf. The rest of the document set is about a hundred
+    # megabytes of weasyprint, pdf2docx and PyMuPDF that a merge never touches.
+    $PIP pypdf==5.1.0
     ;;
   word_to_pdf)
     sudo apt-get update -qq
