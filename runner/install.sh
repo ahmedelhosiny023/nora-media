@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Install only what the tool in this job needs, so a video cut does not wait
+# for torch. Called by .github/workflows/media.yml.
+set -euo pipefail
+tool="${1:-}"
+PIP="python -m pip install --disable-pip-version-check --no-input"
+case "$tool" in
+  image_cutout)
+    $PIP -r runner/requirements-image.txt
+    ;;
+  image_upscale)
+    # torch and torchvision must come from the same build: spandrel imports
+    # torchvision, and a mismatched pair fails at import.
+    $PIP torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+    $PIP -r runner/requirements-upscale.txt
+    ;;
+  audio_transcribe|video_burn_subtitles)
+    $PIP -r runner/requirements-asr.txt
+    ;;
+  pdf_from_text|image_to_pdf|pdf_to_word)
+    sudo apt-get update -qq
+    sudo apt-get install -y -qq --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libcairo2
+    $PIP -r runner/requirements-docs.txt
+    ;;
+  word_to_pdf)
+    sudo apt-get update -qq
+    sudo apt-get install -y -qq --no-install-recommends libreoffice-writer fonts-dejavu-core
+    $PIP -r runner/requirements-docs.txt
+    ;;
+  rife_interpolate)
+    sudo apt-get update -qq
+    sudo apt-get install -y -qq --no-install-recommends unzip libvulkan1 mesa-vulkan-drivers
+    mkdir -p "$HOME/.cache/nora-media/rife"
+    if [ ! -d "$HOME/.cache/nora-media/rife/rife-ncnn-vulkan-20221029-ubuntu" ]; then
+      curl -sL --retry 3 -o /tmp/rife.zip \
+        https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-ubuntu.zip
+      unzip -q -o /tmp/rife.zip -d "$HOME/.cache/nora-media/rife"
+    fi
+    chmod +x "$HOME/.cache/nora-media/rife"/rife-ncnn-vulkan-*/rife-ncnn-vulkan
+    ;;
+  auto_editor)
+    $PIP auto-editor==29.3.1
+    ;;
+  site_screenshot)
+    $PIP -r runner/requirements-web.txt
+    python -m playwright install --with-deps chromium
+    ;;
+  *)
+    echo "no python packages needed for $tool (ffmpeg only)"
+    ;;
+esac
+python -c "import sys; print('python', sys.version.split()[0])"

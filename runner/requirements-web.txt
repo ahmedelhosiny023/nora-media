@@ -1,0 +1,2 @@
+# Site screenshots. Playwright: Apache-2.0. Chromium: BSD-3-Clause.
+playwright==1.49.1

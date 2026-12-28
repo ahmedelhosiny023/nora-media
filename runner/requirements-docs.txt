@@ -1,0 +1,7 @@
+# Documents and PDF.
+# WeasyPrint: BSD-3-Clause. pdf2docx: MIT. markdown: BSD-3-Clause.
+# LibreOffice (MPL-2.0) is installed by install.sh from apt, not here.
+weasyprint==63.1
+markdown==3.7
+pdf2docx==0.5.8
+pillow==11.1.0

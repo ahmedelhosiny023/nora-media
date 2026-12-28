@@ -1,0 +1,62 @@
+name: media
+
+# One job per run. The worker dispatches this with a job id; everything the
+# job needs (tool, parameters, inputs) is fetched from the worker, so the
+# dispatch payload stays tiny.
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: worker job id
+        required: true
+        type: string
+      tool:
+        description: tool name
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nora-media-${{ inputs.job_id }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: runner/requirements-*.txt
+
+      - name: cache models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/nora-media
+          key: nora-media-models-v1
+
+      - name: fonts
+        run: |
+          mkdir -p ~/.fonts
+          cp fonts/*.ttf ~/.fonts/
+          fc-cache -f
+          fc-list :lang=ar family | sort -u | head
+
+      - name: install packages for this tool
+        run: bash runner/install.sh "${{ inputs.tool }}"
+
+      - name: run job
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          TOOL: ${{ inputs.tool }}
+          MEDIA_HOOK_KEY: ${{ secrets.MEDIA_HOOK_KEY }}
+          WORKER_URL: ${{ vars.WORKER_URL }}
+          OMP_NUM_THREADS: '4'
+          TOKENIZERS_PARALLELISM: 'false'
+        run: python runner/media_job.py

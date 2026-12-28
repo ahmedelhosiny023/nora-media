@@ -1,0 +1,8 @@
+# Real-ESRGAN weights (BSD-3-Clause) loaded through spandrel (MIT).
+# spandrel imports torchvision at load time, so it is not optional here.
+# torch and torchvision are installed together from the CPU wheel index by
+# install.sh, with matching versions: a mismatch fails with
+# "operator torchvision::nms does not exist".
+spandrel==0.4.1
+pillow==11.1.0
+numpy==2.1.3
