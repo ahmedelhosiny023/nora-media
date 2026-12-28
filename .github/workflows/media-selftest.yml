@@ -1,0 +1,101 @@
+name: media-selftest
+
+# Runs the tools that have never been exercised on the runner, each with a
+# fixture generated in the job, and reports what each one actually produced.
+# Manual only, no secret, publishes nothing, uses nothing of Ahmed's.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: fixtures
+        run: |
+          set -uo pipefail
+          mkdir -p /tmp/fx
+          # a 5 second clip with sound, and a still
+          ffmpeg -v error -y -f lavfi -i testsrc=size=640x360:rate=25:duration=5 \
+            -f lavfi -i sine=frequency=440:duration=5 -shortest \
+            -c:v libx264 -pix_fmt yuv420p -c:a aac /tmp/fx/clip.mp4
+          cp /tmp/fx/clip.mp4 /tmp/fx/clip2.mp4
+          ffmpeg -v error -y -f lavfi -i testsrc=size=800x600:duration=1 -frames:v 1 /tmp/fx/pic.png
+          printf '# تقرير\n\nهذا نص عربي للاختبار.\n\n- أول\n- ثاني\n' > /tmp/fx/text.md
+          ls -l /tmp/fx
+
+      - name: run each tool
+        run: |
+          set -uo pipefail
+          run() {
+            name=$1; params=$2; shift 2
+            D=/tmp/job-$name
+            rm -rf "$D"; mkdir -p "$D/inputs" "$D/out"
+            i=0
+            for f in "$@"; do
+              cp "$f" "$D/inputs/$(basename "$f")"
+              i=$((i+1))
+            done
+            python3 - "$D" "$name" "$params" "$@" <<'EOF'
+          import json, os, sys
+          d, tool, params = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+          files = sys.argv[4:]
+          inputs = []
+          for f in files:
+              name = os.path.basename(f)
+              inputs.append({"name": name, "mime": "", "path": d + "/inputs/" + name})
+          json.dump({"tool": tool, "params": params, "inputs": inputs},
+                    open(d + "/manifest.json", "w"))
+          EOF
+            echo "== $name"
+            python3 runner/media_job.py --local "$D" > "$D/result.log" 2>&1 || true
+            tail -3 "$D/result.log"
+            ls -l "$D/out" || true
+          }
+          run video_cut '{"start":1,"duration":2}' /tmp/fx/clip.mp4
+          run video_join '{"mode":"safe"}' /tmp/fx/clip.mp4 /tmp/fx/clip2.mp4
+          run video_compress '{}' /tmp/fx/clip.mp4
+          run video_convert '{"format":"webm"}' /tmp/fx/clip.mp4
+          run video_extract_audio '{"format":"mp3"}' /tmp/fx/clip.mp4
+          run pdf_from_text '{"markdown":true}' /tmp/fx/text.md
+          run image_to_pdf '{}' /tmp/fx/pic.png
+          run site_screenshot '{"url":"https://example.com","width":1280,"height":900}'
+          true
+
+      - name: what came out
+        run: |
+          set -uo pipefail
+          {
+            echo "### media tools on the runner"
+            echo
+            echo "| tool | result | output |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for t in video_cut video_join video_compress video_convert video_extract_audio pdf_from_text image_to_pdf site_screenshot; do
+            D=/tmp/job-$t
+            OUT=$(ls "$D"/out/* 2>/dev/null | head -1)
+            if [ -n "$OUT" ]; then
+              echo "| $t | ok | $(basename "$OUT"), $(stat -c %s "$OUT") bytes |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              ERR=$(grep -m1 -E "^(TOOL ERROR|UNEXPECTED ERROR):" "$D/result.log" 2>/dev/null | cut -c1-200)
+              echo "| $t | failed | ${ERR:-no output and no error line} |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo "Probes of the files that came out:" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          for f in /tmp/job-video_cut/out/* /tmp/job-video_extract_audio/out/* /tmp/job-pdf_from_text/out/* /tmp/job-site_screenshot/out/*; do
+            [ -f "$f" ] || continue
+            echo "--- $(basename "$f")"
+            ffprobe -v error -show_entries format=format_name,duration,size -show_entries stream=codec_type,codec_name,width,height \
+              -of default=noprint_wrappers=1 "$f" 2>/dev/null || echo "not a media file"
+          done
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
