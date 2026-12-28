@@ -659,6 +659,9 @@ def android_build(p, inputs, outdir):
     compile_sdk = None
     last = len(toolchain.candidates())
     for i, tc in enumerate(toolchain.candidates()):
+        # Each candidate starts from the app's own target: a compileSdk bumped
+        # for one toolchain must not follow the build into the next one.
+        compile_sdk = None
         root = _scaffold(tree, work, package, app_name, min_sdk, target_sdk, activity, release, tc,
                          compile_sdk, version_code)
         started = time.time()
